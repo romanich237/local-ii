@@ -1,0 +1,8 @@
+{
+  "id": "gemma-3-270m",
+  "file": "gemma-3-270m-it-Q4_K_M.gguf",
+  "bytes": 253115488,
+  "sha256": "1f1fa52b440c8860e8f5069bffd0003032107bb009f8c562161b73beaa56e978",
+  "source": "https://huggingface.co/unsloth/gemma-3-270m-it-GGUF/resolve/f97940497b312359efc4edbded9f93945f7b2b6d/gemma-3-270m-it-Q4_K_M.gguf",
+  "license": "Gemma Terms of Use"
+}

@@ -1,0 +1,10 @@
+import { createReadStream, statSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import path from 'node:path';
+import { root, manifest } from '../backend/config.js';
+const file = path.join(root, 'models', manifest.file);
+if (statSync(file).size !== manifest.bytes) throw new Error('Размер GGUF не совпадает. Выполните git lfs pull.');
+const hash = createHash('sha256');
+for await (const chunk of createReadStream(file)) hash.update(chunk);
+if (hash.digest('hex') !== manifest.sha256) throw new Error('Контрольная сумма модели не совпадает');
+console.log('GGUF проверен: ' + manifest.file);

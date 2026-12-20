@@ -1,0 +1,12 @@
+[Unit]
+Description=Check Cyxapuk AI updates every 5 minutes
+
+[Timer]
+OnBootSec=3min
+OnUnitActiveSec=5min
+RandomizedDelaySec=30
+Persistent=true
+Unit=cyxapuk-ai-update.service
+
+[Install]
+WantedBy=timers.target

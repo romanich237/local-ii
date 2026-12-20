@@ -1,20 +1,14 @@
 {
-  "name": "local-ai-server",
-  "version": "1.5.0",
-  "description": "Локальный AI-сервер с веб-панелью, OpenAI-совместимым API и необязательным Telegram-управлением",
-  "main": "src/server.js",
-  "scripts": {
-    "start": "node src/server.js",
-    "update": "node src/updater.js",
-    "check": "node --check src/config.js && node --check src/server.js && node --check src/db.js && node --check src/security.js && node --check src/ui.js && node --check src/updater.js && node --check src/telegram.js && node --check src/news.js && node --check public/app.js && node --check public/telegram-app.js && bash -n install.sh setup-github-access.sh",
-    "reset-password": "node scripts/reset-admin-password.js"
-  },
+  "name": "cyxapuk-ai",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
   "engines": {
-    "node": ">=20"
+    "node": ">=24.0.0 <25"
   },
-  "dependencies": {
-    "better-sqlite3": "^12.4.1",
-    "express": "^5.1.0",
-    "helmet": "^8.1.0"
+  "scripts": {
+    "start": "node --env-file=.env backend/index.js",
+    "test": "node --test tests/*.test.js",
+    "check": "for f in backend/*.js scripts/*.js; do node --check \"$f\" || exit 1; done; for f in install.sh update.sh scripts/*.sh; do bash -n \"$f\" || exit 1; done"
   }
 }

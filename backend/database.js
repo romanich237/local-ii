@@ -1,0 +1,71 @@
+import { DatabaseSync } from 'node:sqlite';
+import { createHash, randomBytes } from 'node:crypto';
+import { mkdirSync } from 'node:fs';
+import path from 'node:path';
+import { HttpError } from './http.js';
+
+const hash = value => createHash('sha256').update(value).digest('hex');
+const date = () => new Date().toISOString().slice(0, 10);
+export class Store {
+  constructor(file) {
+    if (file !== ':memory:') mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+    this.db = new DatabaseSync(file);
+    this.db.exec(`
+      PRAGMA journal_mode=WAL;
+      PRAGMA busy_timeout=3000;
+      CREATE TABLE IF NOT EXISTS keys(id INTEGER PRIMARY KEY, label TEXT NOT NULL,
+        digest TEXT NOT NULL UNIQUE, prefix TEXT NOT NULL, owner TEXT NOT NULL,
+        daily INTEGER NOT NULL, active INTEGER NOT NULL DEFAULT 1, created TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS usage(key_id INTEGER NOT NULL, day TEXT NOT NULL,
+        requests INTEGER DEFAULT 0, prompt_tokens INTEGER DEFAULT 0, completion_tokens INTEGER DEFAULT 0,
+        errors INTEGER DEFAULT 0, PRIMARY KEY(key_id,day));
+      CREATE TABLE IF NOT EXISTS settings(name TEXT PRIMARY KEY, value TEXT NOT NULL);
+    `);
+  }
+  create(label, owner, daily) {
+    const token = 'cyx_' + randomBytes(32).toString('hex');
+    const result = this.db.prepare('INSERT INTO keys(label,digest,prefix,owner,daily,created) VALUES(?,?,?,?,?,?)')
+      .run(label, hash(token), token.slice(0, 12), String(owner), daily, new Date().toISOString());
+    return { id: Number(result.lastInsertRowid), token };
+  }
+  authenticate(token) {
+    if (!/^cyx_[a-f0-9]{64}$/.test(token)) throw new HttpError(401, 'Недействительный API-ключ', 'unauthorized');
+    const key = this.db.prepare('SELECT id,label,owner,daily,active FROM keys WHERE digest=? AND active=1').get(hash(token));
+    if (!key) throw new HttpError(401, 'Недействительный API-ключ', 'unauthorized');
+    return key;
+  }
+  list(owner) {
+    return this.db.prepare('SELECT id,label,prefix,daily,active FROM keys WHERE owner=? ORDER BY id DESC LIMIT 100').all(String(owner));
+  }
+  revoke(id, owner) {
+    return this.db.prepare('UPDATE keys SET active=0 WHERE id=? AND owner=? AND active=1').run(id, String(owner)).changes > 0;
+  }
+  limit(id, owner, daily) {
+    return this.db.prepare('UPDATE keys SET daily=? WHERE id=? AND owner=? AND active=1').run(daily, id, String(owner)).changes > 0;
+  }
+  usage(id) {
+    return this.db.prepare('SELECT requests,prompt_tokens,completion_tokens,errors FROM usage WHERE key_id=? AND day=?').get(id, date())
+      || {requests:0,prompt_tokens:0,completion_tokens:0,errors:0};
+  }
+  reserve(key) {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const current = this.db.prepare('SELECT daily,active FROM keys WHERE id=?').get(key.id);
+      if (!current?.active) throw new HttpError(401, 'Ключ отозван', 'unauthorized');
+      if (this.usage(key.id).requests >= current.daily) throw new HttpError(429, 'Суточный лимит исчерпан', 'quota_exceeded');
+      const day = date();
+      this.db.prepare('INSERT INTO usage(key_id,day,requests) VALUES(?,?,1) ON CONFLICT(key_id,day) DO UPDATE SET requests=requests+1').run(key.id, day);
+      this.db.exec('COMMIT');
+      return day;
+    } catch (error) { this.db.exec('ROLLBACK'); throw error; }
+  }
+  finish(id, day, result, failed) {
+    const u = result?.usage || {};
+    const safe = val => Number.isSafeInteger(val) && val >= 0 ? val : 0;
+    this.db.prepare('UPDATE usage SET prompt_tokens=prompt_tokens+?,completion_tokens=completion_tokens+?,errors=errors+? WHERE key_id=? AND day=?')
+      .run(safe(u.prompt_tokens), safe(u.completion_tokens), failed ? 1 : 0, id, day);
+  }
+  paused() { return this.db.prepare("SELECT value FROM settings WHERE name='paused'").get()?.value === '1'; }
+  pause(value) { this.db.prepare("INSERT INTO settings(name,value) VALUES('paused',?) ON CONFLICT(name) DO UPDATE SET value=excluded.value").run(value ? '1' : '0'); }
+  close() { this.db.close(); }
+}

@@ -1,7 +1,9 @@
-node_modules/
+.env
+.env.*
+!.env.example
 data/
-config.json
+runtime/
+node_modules/
+*.sqlite*
 *.log
-.DS_Store
-.codex/
-
+*.part

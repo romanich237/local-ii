@@ -1,0 +1,27 @@
+[Unit]
+Description=Cyxapuk AI Node.js API and Telegram bot (PM2)
+After=network-online.target cyxapuk-ai-engine.service
+Wants=network-online.target cyxapuk-ai-engine.service
+
+[Service]
+Type=forking
+User=cyxapuk-ai
+Group=cyxapuk-ai
+WorkingDirectory=/opt/cyxapuk-ai
+Environment=PM2_HOME=/var/lib/cyxapuk-ai/pm2
+PIDFile=/var/lib/cyxapuk-ai/pm2/pm2.pid
+ExecStart=/opt/cyxapuk-ai/scripts/pm2-service.sh start
+ExecReload=/opt/cyxapuk-ai/scripts/pm2-service.sh reload
+ExecStop=/opt/cyxapuk-ai/scripts/pm2-service.sh stop
+Restart=on-failure
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/cyxapuk-ai
+MemoryMax=300M
+TimeoutStartSec=60
+
+[Install]
+WantedBy=multi-user.target

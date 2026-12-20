@@ -1,0 +1,27 @@
+[Unit]
+Description=Cyxapuk AI isolated Gemma engine
+After=network.target
+
+[Service]
+Type=simple
+User=cyxapuk-ai
+Group=cyxapuk-ai
+WorkingDirectory=/opt/cyxapuk-ai
+ExecStart=/opt/cyxapuk-node/bin/node --env-file=/opt/cyxapuk-ai/.env /opt/cyxapuk-ai/backend/engine.js
+Restart=on-failure
+RestartSec=5
+CPUQuota=25%
+CPUWeight=10
+Nice=10
+MemoryHigh=560M
+MemoryMax=650M
+MemorySwapMax=128M
+TasksMax=64
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+
+[Install]
+WantedBy=multi-user.target
