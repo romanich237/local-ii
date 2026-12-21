@@ -97,7 +97,7 @@ export async function startBot({cfg,store,queue,signal}) {
     const current = selected();
     const rows = modelCatalog.map(model => {
       const fit = recommendation(model, hardware, cfg.context);
-      const state = model.id === current.id ? 'Активна' : installed(cfg, model) ? 'На сервере' : 'Скачать';
+      const state = !installed(cfg, model) ? 'Скачать' : model.id === current.id ? 'Активна' : 'На сервере';
       return { model, fit, state };
     });
     const details = rows.map(({model,fit,state}) =>
@@ -119,6 +119,26 @@ export async function startBot({cfg,store,queue,signal}) {
         [button('Обновить список','models','stats')], ...back.inline_keyboard,
       ]},
     });
+  }
+
+  async function modelMenu(chat, model, options = {}) {
+    if (!installed(cfg, model)) return modelsMenu(chat);
+    const active = selected().id === model.id;
+    const rows = [
+      ['ID модели', model.id],
+      ['Статус', active ? 'Активна' : 'Установлена'],
+      ['Квантизация', model.quant],
+      ['Размер', formatMB(model.bytes)],
+    ];
+    const markup = {inline_keyboard: [
+      [{text:'Скопировать ID модели',copy_text:{text:model.id},style:'primary'}],
+      ...(active ? [] : [[button('Сделать активной','selectmodel:'+model.id,'success','success')]]),
+      [button('← Модели','models')], ...back.inline_keyboard,
+    ]};
+    const notice = options.notice || '';
+    return panel(chat, {title:model.name, icon:'bot', markup, editId:options.editId,
+      body:(notice ? paragraphs(notice) : '') + table(rows),
+      text:[notice,...rows.map(([key,value])=>key+': '+value)].filter(Boolean).join('\n')});
   }
 
   async function chooseModel(chat, model) {
@@ -147,9 +167,12 @@ export async function startBot({cfg,store,queue,signal}) {
       clearInterval(progressTimer);
       await progressEdit;
       if (signal.aborted) return;
-      const text=result.ok ? model.name+' выбрана. Движок загрузит её при следующем запросе.' :
-        'Не удалось проверить или скачать '+model.name+'. Прежний выбор сохранён. Проверьте место на диске и доступ к Hugging Face.';
-      await panel(chat,{title:result.ok?'Модель выбрана':'Не удалось сменить модель',icon:result.ok?'success':'error',
+      if (result.ok) {
+        return modelMenu(chat, model, {editId:message?.message_id,
+          notice:'Модель выбрана. Движок загрузит её при следующем запросе.'});
+      }
+      const text='Не удалось проверить или скачать '+model.name+'. Прежний выбор сохранён. Проверьте место на диске и доступ к Hugging Face.';
+      await panel(chat,{title:'Не удалось сменить модель',icon:'error',
         body:paragraphs(text),text,markup:modelActions,editId:message?.message_id});
     }).catch(()=>{});
   }
@@ -206,7 +229,13 @@ export async function startBot({cfg,store,queue,signal}) {
     if (value === 'models' || value === '/models') return modelsMenu(chat);
     if (value.startsWith('model:')) {
       const model = modelById(value.slice(6));
-      return model ? chooseModel(chat, model) : modelsMenu(chat);
+      if (!model) return modelsMenu(chat);
+      return installed(cfg, model) ? modelMenu(chat, model) : chooseModel(chat, model);
+    }
+    if (value.startsWith('selectmodel:')) {
+      const model = modelById(value.slice('selectmodel:'.length));
+      if (!model || !installed(cfg, model)) return modelsMenu(chat);
+      return selected().id === model.id ? modelMenu(chat, model) : chooseModel(chat, model);
     }
     if (value === 'keys' || value === '/keys' || /^keys:[0-9]+$/.test(value)) {
       return keysMenu(chat,id,Number(value.split(':')[1]) || 0);
