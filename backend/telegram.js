@@ -9,15 +9,16 @@ import { activeModel, modelById, installed, recommendation, ModelManager } from 
 import { createPanelSender, escapeHtml, paragraphs, table, details } from './rich.js';
 import { mediaById, mediaInstalled, mediaRecommendation, MediaModelManager } from './media-models.js';
 import { checkUpdate, updateState, requestUpdate } from './updates.js';
-import { generate, validate } from './generation.js';
+import { converse, dialogLifetime, rememberTurn } from './dialog.js';
 import { HttpError } from './http.js';
-import { botMessages, completionText } from './completion.js';
+import { completionText } from './completion.js';
 import { documentationSections, documentationPanel } from './documentation.js';
 export { readDocumentation } from './documentation.js';
 import { button, createTelegramSender } from './emoji.js';
 
 const keyboard = {
   inline_keyboard: [
+    [button('Общение с ИИ','chat','chat','primary')],
     [button('API-ключи', 'keys', 'key'), button('Документация', 'docs', 'docs')],
     [button('Модели', 'models', 'bot'), button('Состояние сервера', 'status', 'server')],
     [button('Статистика', 'stats', 'stats')],
@@ -34,12 +35,11 @@ const categoryBack = (category,model) => {
   const page=index>=0?Math.floor(index/pageSize):0;
   return navigate(categories[category],'models:'+category+(page?':'+page:''));
 };
-const answerActions = {inline_keyboard:[[button('Новый запрос','test','chat','primary')],...statusBack.inline_keyboard]};
 const formatMB = bytes => bytes>=1000000000 ? (bytes/1000000000).toFixed(2).replace('.',',')+' ГБ' : (bytes/1000000).toFixed(0)+' МБ';
 const seconds = ms => (ms / 1000).toFixed(2).replace('.', ',') + ' с';
 const tokenCount = value => Number.isSafeInteger(value) && value >= 0 ? String(value) : '—';
 
-export function answerPanel(model, result, duration, waiting) {
+export function answerPanel(model, result, duration, waiting, markup=back, pruned=false) {
   const answer = completionText(result);
   const emptyMessage = 'Модель не смогла сформировать ответ. Уточните запрос или выберите другую модель.';
   const usage = result.usage || {};
@@ -57,9 +57,9 @@ export function answerPanel(model, result, duration, waiting) {
   if (result.generation_attempts > 1) rows.push(['Попыток', String(result.generation_attempts)]);
   if (result.choices?.[0]?.finish_reason === 'length') rows.push(['Завершение', 'Достигнут лимит ответа']);
   return {
-    title: answer ? 'Ответ модели' : 'Ошибка генерации', icon: answer ? 'bot' : 'error', markup: answerActions,
-    body: paragraphs(answer || emptyMessage) + details('Статистика генерации', table(rows)),
-    text: (answer || emptyMessage) + '\n\nСтатистика генерации\n' + rows.map(([key, value]) => key + ': ' + value).join('\n'),
+    title: answer ? 'Ответ модели' : 'Ошибка генерации', icon: answer ? 'bot' : 'error', markup,
+    body: paragraphs(answer || emptyMessage) + details('Статистика генерации', table(rows)) + (pruned?'<footer>Старые сообщения исключены из контекста.</footer>':''),
+    text: (answer || emptyMessage) + '\n\nСтатистика генерации\n' + rows.map(([key, value]) => key + ': ' + value).join('\n')+(pruned?'\nСтарые сообщения исключены из контекста.':''),
   };
 }
 
@@ -68,7 +68,7 @@ export async function startBot({cfg,store,queue,signal}) {
   const sessions = new Map();
   const searches = new Map();
   const confirmations = new Map();
-  const testing = new Set();
+  const dialogs = new Map();
   async function call(method, payload, timeout=15000) {
     const response = await fetch(endpoint + '/' + method,{
       method:'POST', headers:{'Content-Type':'application/json'},body:JSON.stringify(payload),
@@ -320,7 +320,6 @@ export async function startBot({cfg,store,queue,signal}) {
       ['Генерация',paused?'Приостановлена':'Включена'],['Очередь',queue.size+'/'+cfg.maxQueue],
       ['Доступно RAM',d.available_mb+' МБ'],['API',cfg.publicUrl]];
     const markup={inline_keyboard:[
-      [button('Тест модели','test','chat','primary')],
       [button(paused?'Включить генерацию':'Приостановить генерацию',paused?'resume':'pause',paused?'success':'error',paused?'success':'danger')],
       [button('Проверить обновление','update:check','settings'),button('Обновить состояние','status','stats')],
       ...back.inline_keyboard,
@@ -363,6 +362,135 @@ export async function startBot({cfg,store,queue,signal}) {
       ]}});
   }
 
+  function closeDialog(id) {
+    const dialog=dialogs.get(id);
+    if (!dialog) return;
+    dialogs.delete(id);
+    clearTimeout(dialog.expiration);
+    dialog.history.length=0;
+    dialog.pending?.controller.abort();
+  }
+
+  function touchDialog(id,dialog) {
+    clearTimeout(dialog.expiration);
+    dialog.expiration=setTimeout(()=>{
+      if (dialogs.get(id)===dialog) closeDialog(id);
+    },dialogLifetime);
+    dialog.expiration.unref();
+  }
+
+  function stopActions(dialog,pending) {
+    return {inline_keyboard:[[button('Остановить','chat:stop:'+dialog.token+':'+pending.token,undefined,'danger')]]};
+  }
+
+  function dialogActions(dialog) {
+    return {inline_keyboard:[
+      [button('Новый диалог','chat:new:'+dialog.token,'chat','primary'),button('Сменить модель','chat:change:'+dialog.token)],
+      ...back.inline_keyboard
+    ]};
+  }
+
+  async function chatModels(chat,page=0) {
+    const models=categoryModels('text').filter(model=>installed(cfg,model));
+    if (!models.length) {
+      const text='Сначала установите текстовую модель через каталог.';
+      return panel(chat,{title:'Выбор модели',icon:'bot',body:paragraphs(text),text,
+        markup:{inline_keyboard:[[button('Каталог моделей','models','bot','primary')],...back.inline_keyboard]}});
+    }
+    const hardware=await resources();
+    const pages=Math.ceil(models.length/pageSize);
+    page=Math.max(0,Math.min(pages-1,Number.isSafeInteger(page)?page:0));
+    const visible=models.slice(page*pageSize,(page+1)*pageSize);
+    const pagination=[];
+    if (page>0) pagination.push(button('◀ Предыдущая','chat:models:'+(page-1)));
+    if (page+1<pages) pagination.push(button('Следующая →','chat:models:'+(page+1)));
+    const legend='Выберите модель для общения. Выбор не меняет активную модель API.';
+    const descriptions=visible.map(model=>{
+      const fit=recommendation(model,hardware,cfg.context).recommended;
+      return (fit?'🟢 ':'🔴 ')+model.name+' · '+model.ram+' МБ RAM';
+    });
+    const text=[legend,...descriptions,'🟢 Рекомендуется · 🔴 повышенные требования.'].join('\n');
+    return panel(chat,{title:'Выбор модели',icon:'chat',body:paragraphs(text),text,
+      markup:{inline_keyboard:[
+        ...visible.map(model=>[button(model.name,'chat:model:'+model.id,undefined,
+          recommendation(model,hardware,cfg.context).recommended?'success':'danger')]),
+        ...(pagination.length?[pagination]:[]),...back.inline_keyboard
+      ]}});
+  }
+
+  async function openDialog(chat,id,model) {
+    closeDialog(id);
+    if (!model || !installed(cfg,model)) return chatModels(chat);
+    const dialog={modelId:model.id,token:randomBytes(8).toString('hex'),history:[],pending:null};
+    dialogs.set(id,dialog);
+    touchDialog(id,dialog);
+    const text='Модель: '+model.name+'\nОтправьте сообщение. Можно продолжать диалог без повторного выбора модели.';
+    return panel(chat,{title:'Диалог с ИИ',icon:'chat',body:paragraphs(text),text,markup:dialogActions(dialog)});
+  }
+
+  async function askDialog(chat,id,dialog,question) {
+    const model=modelById(dialog.modelId);
+    if (!model || !installed(cfg,model)) {
+      closeDialog(id);
+      return chatModels(chat);
+    }
+    touchDialog(id,dialog);
+    if (dialog.pending) return send(chat,'Дождитесь ответа или остановите текущий запрос.',stopActions(dialog,dialog.pending),'chat');
+    if (!question?.trim()) return send(chat,'Отправьте текстовое сообщение.',dialogActions(dialog),'error');
+    if (store.paused()) return send(chat,'Генерация временно приостановлена.',dialogActions(dialog),'error');
+    const controller=new AbortController();
+    const requestSignal=AbortSignal.any([signal,controller.signal]);
+    const pending={controller,token:randomBytes(6).toString('hex')};
+    const queuedAt=performance.now();
+    let startedAt;
+    let task;
+    try {
+      // Общая очередь с API и один активный запрос на диалог.
+      queue.assertSpace();
+      dialog.pending=pending;
+      task=queue.add(async ()=>{
+        if (store.paused()) throw new HttpError(503,'Генерация приостановлена.','paused');
+        startedAt=performance.now();
+        const data=await converse({dialog,question,cfg,signal:requestSignal});
+        return {...data,duration:performance.now()-startedAt,waiting:startedAt-queuedAt};
+      },requestSignal);
+    } catch(error) {
+      dialog.pending=null;
+      return send(chat,error instanceof HttpError?error.message:'Не удалось принять запрос.',dialogActions(dialog),'error');
+    }
+    const outcome=task.then(data=>({data}),error=>({error,duration:startedAt===undefined?null:performance.now()-startedAt,waiting:startedAt===undefined?null:startedAt-queuedAt}));
+    const progress=await panel(chat,{title:'Обработка запроса',icon:'chat',
+      body:paragraphs(model.name+'\nЗапрос в очереди или уже обрабатывается.'),
+      text:model.name+'\nЗапрос в очереди или уже обрабатывается.',
+      markup:stopActions(dialog,pending)}).catch(()=>null);
+    void outcome.then(async ({data,error,duration,waiting})=>{
+      const current=dialogs.get(id)===dialog;
+      if (dialog.pending===pending) dialog.pending=null;
+      if (signal.aborted) return;
+      if (!current || controller.signal.aborted) {
+        if (progress?.message_id) await panel(chat,{title:'Запрос остановлен',icon:'chat',
+          text:'Генерация отменена.',body:paragraphs('Генерация отменена.'),
+          markup:current?dialogActions(dialog):{inline_keyboard:[]},editId:progress.message_id,editOnly:true});
+        return;
+      }
+      touchDialog(id,dialog);
+      const markup=dialogActions(dialog);
+      if (error) {
+        if (error.code==='empty_model_response' && duration!==null) {
+          return panel(chat,{...answerPanel(model,{usage:error.usage},duration,waiting,markup),editId:progress?.message_id});
+        }
+        const text=error instanceof HttpError?error.message:'Не удалось выполнить запрос.';
+        return panel(chat,{title:'Ошибка генерации',icon:'error',body:paragraphs(text),text,markup,editId:progress?.message_id});
+      }
+      // Только успешные ответы попадают в историю. Удалённый/старый диалог не оживает.
+      dialog.history=data.history;
+      rememberTurn(dialog,question,data.result);
+      return panel(chat,{...answerPanel(model,data.result,data.duration,data.waiting,markup,data.pruned),editId:progress?.message_id});
+    }).catch(()=>{}).finally(()=>{
+      if (dialog.pending===pending) dialog.pending=null;
+    });
+  }
+
   async function handle(update) {
     const cb = update.callback_query;
     const msg = cb?.message || update.message;
@@ -375,12 +503,39 @@ export async function startBot({cfg,store,queue,signal}) {
     const chat = msg.chat.id;
     if (cb) await call('answerCallbackQuery',{callback_query_id:cb.id}).catch(()=>{});
     const value = cb?.data || msg.text || '';
+    const dialog=dialogs.get(id);
+    if ((cb || value.startsWith('/')) && !value.startsWith('confirm:')) confirmations.delete(id);
+    if (dialog && !cb && !value.startsWith('/')) return askDialog(chat,id,dialog,msg.text);
+    if (dialog && value==='/cancel' && !cb) {
+      if (dialog.pending) {
+        dialog.pending.controller.abort();
+        touchDialog(id,dialog);
+        return;
+      }
+      closeDialog(id);
+      return mainMenu(chat);
+    }
+    if (cb && /^(?:chat:(?:new|change):[a-f0-9]{16}|chat:stop:[a-f0-9]{16}:[a-f0-9]{12})$/.test(value)) {
+      const [,action,token,pendingToken]=value.split(':');
+      if (!dialog || dialog.token!==token) return send(chat,'Диалог завершён. Откройте «Общение с ИИ» заново.',back,'chat');
+      if (action==='stop') {
+        if (dialog.pending?.token===pendingToken) {
+          dialog.pending.controller.abort();
+          touchDialog(id,dialog);
+          return;
+        }
+        return send(chat,'Этот запрос уже завершён.',dialog.pending?stopActions(dialog,dialog.pending):dialogActions(dialog),'chat');
+      }
+      if (action==='new') return openDialog(chat,id,modelById(dialog.modelId));
+      closeDialog(id);
+      return chatModels(chat);
+    }
+    if (cb || value.startsWith('/')) closeDialog(id);
     const session = sessions.get(id);
     if (cb || value.startsWith('/')) sessions.delete(id);
     if (value==='/cancel'&&session) {
       if (session.type==='key') return keysMenu(chat,id);
       if (session.type==='limit'||session.type==='restore') return keyMenu(chat,id,session.key);
-      if (session.type==='test') return statusMenu(chat);
       if (session.type==='modelsearch') return modelsMenu(chat);
     }
     if (!cb && session?.type==='modelsearch' && !value.startsWith('/')) {
@@ -397,6 +552,9 @@ export async function startBot({cfg,store,queue,signal}) {
       searches.set(id,search);
       return searchResults(chat,search);
     }
+    if (value==='/chat' || (cb&&['chat','test'].includes(value))) return chatModels(chat);
+    if (cb && /^chat:models:[0-9]+$/.test(value)) return chatModels(chat,Number(value.split(':').at(-1)));
+    if (cb && value.startsWith('chat:model:')) return openDialog(chat,id,modelById(value.slice('chat:model:'.length)));
     if (value==='/modelsearch' || (cb&&value==='modelsearch')) return searchPrompt(chat,id);
     if (cb && /^search(results|model|install|select):[a-f0-9]{12}:[0-9]+$/.test(value)) {
       const [action,token,indexString]=value.split(':');
@@ -541,12 +699,6 @@ export async function startBot({cfg,store,queue,signal}) {
         return send(chat,error.message,statusBack,'error');
       }
     }
-    if (value==='test') {
-      if (!selected()) return send(chat,'Нет установленных текстовых моделей. Скачайте модель через каталог.',modelsBack,'error');
-      sessions.set(id,{type:'test',expires:Date.now()+300000});
-      const text='Модель: '+(selected()?.name||'Не выбрана')+'\nОтправьте текст или вопрос. /cancel — отменить.';
-      return panel(chat,{title:'Тест модели',icon:'chat',body:paragraphs(text),text,markup:statusBack});
-    }
     if (!cb && session && session.expires>Date.now() && msg.text) {
       sessions.delete(id);
       if(session.type==='key'){
@@ -568,42 +720,10 @@ export async function startBot({cfg,store,queue,signal}) {
         await call('deleteMessage',{chat_id:chat,message_id:msg.message_id}).catch(()=>{});
         return keyMenu(chat,id,session.key,restored?'Ключ привязан.':'Не удалось привязать: ключ не совпадает.');
       }
-      if(session.type==='test'){
-        if(testing.has(id)||store.paused())return send(chat,'Генерация занята или выключена.',statusBack,'error');
-        try{
-          const model=selected();
-          if (!model) return send(chat,'Нет установленных текстовых моделей.',modelsBack,'error');
-          const payload=validate({model:model.id,messages:botMessages(value)},cfg);
-          queue.assertSpace(); testing.add(id);
-          const queuedAt=performance.now();
-          let startedAt;
-          const task=queue.add(async ()=>{
-            if(store.paused())throw new HttpError(503,'Генерация приостановлена.','paused');
-            startedAt=performance.now();
-            const result=await generate(payload,cfg,signal);
-            return {result,duration:performance.now()-startedAt,waiting:startedAt-queuedAt};
-          },signal);
-          const outcome=task.then(data=>({data}),error=>({error,duration:startedAt===undefined?null:performance.now()-startedAt,waiting:startedAt===undefined?null:startedAt-queuedAt}));
-          const progress=await panel(chat,{title:'Обработка запроса',icon:'chat',
-            body:paragraphs(model.name+'\nЗапрос в очереди или уже обрабатывается.'),
-            text:model.name+'\nЗапрос в очереди или уже обрабатывается.'}).catch(()=>null);
-          void outcome.then(async ({data,error,duration,waiting})=>{
-            if(signal.aborted)return;
-            if(error) {
-              if(error.code==='empty_model_response' && duration!==null) {
-                return panel(chat,{...answerPanel(model,{usage:error.usage},duration,waiting),editId:progress?.message_id});
-              }
-              const text=error instanceof HttpError ? error.message : 'Не удалось выполнить запрос.';
-              return panel(chat,{title:'Ошибка генерации',icon:'error',body:paragraphs(text),text,markup:answerActions,editId:progress?.message_id});
-            }
-            return panel(chat,{...answerPanel(model,data.result,data.duration,data.waiting),editId:progress?.message_id});
-          }).catch(()=>{}).finally(()=>testing.delete(id));
-        }catch(error){testing.delete(id);return send(chat,error instanceof HttpError ? error.message : 'Не удалось принять запрос.',answerActions,'error');}
-        return;
-      }
     }
     return mainMenu(chat);
   }
+  signal.addEventListener('abort',()=>{for(const id of dialogs.keys())closeDialog(id);},{once:true});
   let offset=0;
   while(!signal.aborted){
     try{
