@@ -6,7 +6,7 @@
 
 Генерация текста · Конспектирование · Вопросы и ответы · API для ваших проектов
 
-[![Версия](https://img.shields.io/badge/версия-0.1.3-2563eb?style=flat-square)](package.json)
+[![Версия](https://img.shields.io/badge/версия-0.1.4-2563eb?style=flat-square)](package.json)
 [![Node.js](https://img.shields.io/badge/Node.js-24-339933?style=flat-square&logo=nodedotjs&logoColor=white)](https://nodejs.org/)
 [![Gemma](https://img.shields.io/badge/Gemma%203-270M-4285F4?style=flat-square)](models/manifest.json)
 [![Проверки](https://github.com/romanich237/local-ii/actions/workflows/check.yml/badge.svg)](https://github.com/romanich237/local-ii/actions/workflows/check.yml)
@@ -132,6 +132,8 @@ flowchart LR
 | ⚙️ Управление | Включение и приостановка генерации |
 
 Бот доступен указанным в конфигурации администраторам только в личном чате. Полный API-ключ показывается один раз.
+
+Меню и системные сообщения используют анимированные премиум-эмодзи из наборов [Telegram Android Icons](https://t.me/addemoji/TgAndroidIcons) и [Telegram iOS Icons](https://t.me/addemoji/tgiosicons). Кастомные эмодзи доступны в личном чате, если у владельца бота есть Telegram Premium или у бота есть подходящее дополнительное имя Fragment. При отказе Bot API бот автоматически возвращается к обычным эмодзи, без изменения команд и кнопок.
 
 ## Интеграция
 
