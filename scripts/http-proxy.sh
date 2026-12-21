@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 # Общие функции установки HTTP-входа. Вызываются только установщиком и enable-http.sh.
+source "$(dirname "${BASH_SOURCE[0]}")/platform.sh"
+source "$(dirname "${BASH_SOURCE[0]}")/nginx-platform.sh"
 
 http_endpoint_valid() {
   node -e '
@@ -74,21 +76,17 @@ configure_http_proxy() {
       echo 'Nginx не установлен, а порт 80 занят. Настройте существующий прокси или освободите порт самостоятельно.'
       return 1
     fi
-    apt-get install -y nginx || return 1
+    install_nginx_packages no || return 1
   fi
+  check_nginx_policy || return 1
+  prepare_nginx_conf_dir || return 1
   dump="$(nginx -T 2>&1)" || { echo 'Текущая конфигурация Nginx не проходит проверку.'; return 1; }
   if grep -E '^[[:space:]]*server_name[[:space:]]' <<<"$dump" | tr ';' ' ' | grep -Fqw "$ip"; then
     echo "IPv4 $ip уже указан в server_name Nginx. Существующая конфигурация не изменена."
     return 1
   fi
   (umask 022; set -o noclobber; render_http_config "$ip" "$port" "$api_port" > "$conf") || return 1
-  if nginx -t; then
-    if systemctl is-active --quiet nginx; then
-      if systemctl reload nginx; then return 0; fi
-    else
-      if systemctl enable --now nginx; then return 0; fi
-    fi
-  fi
+  if nginx_apply; then return 0; fi
   rm -f "$conf"
   if systemctl is-active --quiet nginx; then
     nginx -t && systemctl reload nginx || true

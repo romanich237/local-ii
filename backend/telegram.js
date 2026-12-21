@@ -13,8 +13,7 @@ const keyboard = {
   inline_keyboard: [
     [button('API-ключи', 'keys', 'key'), button('Документация', 'docs', 'docs')],
     [button('Тест модели', 'test', 'chat', 'primary'), button('Модели', 'models', 'bot')],
-    [button('Статистика', 'stats', 'stats')],
-    [button('Состояние', 'status', 'server'), button('Управление', 'settings', 'settings')],
+    [button('Статистика', 'stats', 'stats'), button('Состояние', 'status', 'server')],
   ],
 };
 const back = { inline_keyboard: [[button('← Главное меню', 'menu')]] };
@@ -200,7 +199,7 @@ export async function startBot({cfg,store,queue,signal}) {
     if (value==='newkey') {
       if (store.list(id).filter(k=>k.active).length>=100) return send(chat,'Достигнут лимит ключей.',back,'error');
       sessions.set(id,{type:'key',expires:Date.now()+300000});
-      return send(chat,'Создавая ключ, вы обязуетесь соблюдать условия Gemma и ограничения использования: https://gemma.ai/resources/terms/ и https://gemma.ai/resources/prohibited-use/.\nВведите название проекта (до 60 символов), чтобы подтвердить. /cancel — отменить.',undefined,'add');
+      return send(chat,'Введите название проекта (до 60 символов).',back,'add');
     }
     if (/^revoke:\d+$/.test(value)) {
       const keyId=Number(value.split(':')[1]);
@@ -231,15 +230,22 @@ export async function startBot({cfg,store,queue,signal}) {
       }).join('\n\n');
       return panel(chat,{title:'Статистика за сегодня (UTC)',icon:'stats',body:paragraphs(text||'Нет ключей'),text:text||'Нет ключей',markup:back});
     }
-    if (value==='status') {
+    if (value==='status' || value==='settings' || value==='pause' || value==='resume') {
+      if (value==='pause' || value==='resume') store.pause(value==='pause');
+      const paused=store.paused();
       const d=await resources();
       const state={idle:'Выгружена',loading:'Загружается',ready:'В памяти',stopping:'Выгружается'}[d.status]||'Недоступен';
       const rows=[['Выбрана',selected().name],['В движке',modelById(d.model)?.name||'—'],['Движок',state],
-        ['Очередь',queue.size+'/'+cfg.maxQueue],['Доступно RAM',d.available_mb+' МиБ'],['API',cfg.publicUrl]];
-      return panel(chat,{title:'Состояние сервера',icon:'server',body:table(rows),text:rows.map(([k,v])=>k+': '+v).join('\n'),markup:back});
+        ['Генерация',paused?'Приостановлена':'Включена'],['Очередь',queue.size+'/'+cfg.maxQueue],
+        ['Доступно RAM',d.available_mb+' МиБ'],['API',cfg.publicUrl]];
+      const markup={inline_keyboard:[
+        [button(paused?'Включить генерацию':'Приостановить генерацию',paused?'resume':'pause',paused?'success':'error',paused?'success':'danger')],
+        [button('Обновить состояние','status','stats')],...back.inline_keyboard,
+      ]};
+      const notice=value==='pause'?'Новые запросы приостановлены; активный запрос завершится.':value==='resume'?'Генерация включена.':'';
+      return panel(chat,{title:'Состояние сервера',icon:'server',
+        body:table(rows)+(notice?paragraphs(notice):''),text:rows.map(([k,v])=>k+': '+v).join('\n')+(notice?'\n\n'+notice:''),markup});
     }
-    if (value==='settings') return send(chat,'Генерация: '+(store.paused()?'выключена':'включена'),{inline_keyboard:[[button(store.paused()?'Включить':'Отключить',store.paused()?'resume':'pause',store.paused()?'success':'error')],...back.inline_keyboard]},'settings');
-    if (value==='pause' || value==='resume') {store.pause(value==='pause');return send(chat,value==='pause'?'Новые запросы приостановлены; активный завершается.':'Генерация включена.',back,value==='pause'?'settings':'success');}
     if (value==='test') {
       sessions.set(id,{type:'test',expires:Date.now()+300000});
       const text='Модель: '+selected().name+'\nОтправьте текст или вопрос. /cancel — отменить.';

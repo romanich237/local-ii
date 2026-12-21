@@ -23,20 +23,29 @@ function availableMB() {
   return match ? Math.floor(Number(match[1]) / 1024) : 0;
 }
 function memoryLimitMB() {
-  // Читаем фактический cgroup сервиса, а не только корневой memory.max хоста.
-  try {
-    const group = readFileSync('/proc/self/cgroup','utf8').split('\n').find(line=>line.startsWith('0::'))?.slice(3);
-    const base = '/sys/fs/cgroup';
+  // Учитываем реальный лимит сервиса на cgroup v2 и на прежнем cgroup v1.
+  function readLimit(base, group, file) {
     let directory = path.join(base, group || '/');
     let limit = Infinity;
     while (directory === base || directory.startsWith(base + '/')) {
       try {
-        const value = Number(readFileSync(path.join(directory,'memory.max'),'utf8').trim());
-        if (Number.isFinite(value) && value > 0) limit = Math.min(limit,value);
+        const value = Number(readFileSync(path.join(directory,file),'utf8').trim());
+        // cgroup v1 использует огромное значение для отсутствующего лимита.
+        if (Number.isFinite(value) && value > 0 && value < 2 ** 60) limit = Math.min(limit,value);
       } catch {}
       if (directory === base) break;
       directory = path.dirname(directory);
     }
+    return limit;
+  }
+  try {
+    const groups = readFileSync('/proc/self/cgroup','utf8').split('\n');
+    const unified = groups.find(line=>line.startsWith('0::'));
+    const memory = groups.find(line=>line.split(':')[1]?.split(',').includes('memory'));
+    const limits = [];
+    if (unified) limits.push(readLimit('/sys/fs/cgroup',unified.slice(3),'memory.max'));
+    if (memory) limits.push(readLimit('/sys/fs/cgroup/memory',memory.split(':').slice(2).join(':'),'memory.limit_in_bytes'));
+    const limit = Math.min(...limits);
     return Number.isFinite(limit) ? Math.floor(limit / 1024 / 1024) : null;
   } catch { return null; }
 }

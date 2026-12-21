@@ -11,30 +11,31 @@ if [[ "$source_dir" != "$app" ]]; then
 fi
 cd "$app"
 [[ ! -e .env ]] || { echo "Конфигурация уже существует. Для обновления: sudo ./update.sh. Для восстановления — README.md."; exit 1; }
-[[ "$(uname -m)" = x86_64 ]] || { echo "Нужна Ubuntu x86_64."; exit 1; }
-[[ -d /run/systemd/system ]] || { echo "Требуется systemd."; exit 1; }
-echo "Сухарик AI — подготовка Ubuntu 22.04/24.04"
-apt-get update
-DEBIAN_FRONTEND=noninteractive apt-get install -y ca-certificates curl git git-lfs xz-utils libgomp1 iproute2 openssl
+source scripts/platform.sh
+source scripts/nginx-platform.sh
+platform_preflight
+echo "Сухарик AI — подготовка $linux_name ($node_arch)"
+install_base_packages
 node_version=v24.12.0
 node_home=/opt/cyxapuk-node
 if ! "$node_home/bin/node" -e 'process.exit(Number(process.versions.node.split(".")[0])===24?0:1)' 2>/dev/null; then
   tmp="$(mktemp -d)"
   curl -fLSs --retry 3 "https://nodejs.org/dist/$node_version/SHASUMS256.txt" -o "$tmp/SHASUMS256.txt"
-  name="node-$node_version-linux-x64.tar.xz"
+  name="node-$node_version-linux-$node_arch.tar.xz"
   curl -fLSs --retry 3 "https://nodejs.org/dist/$node_version/$name" -o "$tmp/$name"
   (cd "$tmp"; grep -F "  $name" SHASUMS256.txt | sha256sum -c -)
   mkdir -p "$node_home"
   tar -xJf "$tmp/$name" --strip-components=1 -C "$node_home"
   rm -rf "$tmp"
+  "$node_home/bin/node" --version
 fi
 export PATH="$node_home/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 node --version
 if [[ ! -x "$node_home/bin/pm2" ]]; then npm install --global --prefix "$node_home" pm2@6.0.13; fi
 if [[ -d .git ]]; then git lfs install --local; git lfs pull; fi
 node scripts/verify-model.js
-echo "Gemma Terms: https://ai.google.dev/gemma/terms"
-read -rp 'Принимаете условия использования Gemma? [y/N]: ' terms
+echo "Условия распространяются на предустановленную модель Gemma: https://ai.google.dev/gemma/terms"
+read -rp 'Принимаете условия предустановленной модели Gemma? [y/N]: ' terms
 [[ "${terms,,}" = y ]] || { echo "Установка отменена."; exit 1; }
 bash scripts/install-engine.sh
 npm run check
@@ -79,8 +80,11 @@ case "${publication:-1}" in
         exit 1
       fi
     done
-    apt-get install -y nginx certbot
-    if nginx -T 2>/dev/null | grep -E '^[[:space:]]*server_name[[:space:]]' | grep -Fqw "$domain"; then echo 'Домен уже настроен в Nginx. Выберите локальный режим.'; exit 1; fi
+    install_nginx_packages yes
+    check_nginx_policy
+    prepare_nginx_conf_dir
+    nginx_dump="$(nginx -T 2>&1)"
+    if grep -E '^[[:space:]]*server_name[[:space:]]' <<<"$nginx_dump" | tr ';' ' ' | grep -Fqw "$domain"; then echo 'Домен уже настроен в Nginx. Выберите локальный режим.'; exit 1; fi
     public_url="https://$domain"
     [[ "$public_port" = 443 ]] || public_url="$public_url:$public_port"
     ;;
@@ -106,7 +110,7 @@ server {
     location / { return 404; }
 }
 NGINX
-  if ! nginx -t || ! systemctl reload nginx; then rm -f "$conf"; nginx -t && systemctl reload nginx || true; exit 1; fi
+  if ! nginx_apply; then rm -f "$conf"; nginx -t && systemctl reload nginx || true; exit 1; fi
   read -rp 'Email для Let’s Encrypt: ' ssl_email
   if ! certbot certonly --webroot -w /var/www/cyxapuk-ai-acme -d "$domain" --agree-tos --non-interactive -m "$ssl_email"; then
     rm -f "$conf"; nginx -t && systemctl reload nginx || true; echo 'Не удалось получить сертификат. Проверьте DNS и порт 80.'; exit 1
@@ -136,10 +140,10 @@ server {
     }
 }
 NGINX
-  if ! nginx -t || ! systemctl reload nginx; then rm -f "$conf"; nginx -t && systemctl reload nginx || true; exit 1; fi
+  if ! nginx_apply; then rm -f "$conf"; nginx -t && systemctl reload nginx || true; exit 1; fi
   mkdir -p /etc/letsencrypt/renewal-hooks/deploy
   if [[ ! -e /etc/letsencrypt/renewal-hooks/deploy/cyxapuk-ai-nginx ]]; then
-    printf '#!/bin/sh\n/usr/sbin/nginx -t && /usr/bin/systemctl reload nginx\n' > /etc/letsencrypt/renewal-hooks/deploy/cyxapuk-ai-nginx
+    printf '#!/bin/sh\nPATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\nnginx -t && systemctl reload nginx\n' > /etc/letsencrypt/renewal-hooks/deploy/cyxapuk-ai-nginx
     chmod 0755 /etc/letsencrypt/renewal-hooks/deploy/cyxapuk-ai-nginx
   fi
 fi

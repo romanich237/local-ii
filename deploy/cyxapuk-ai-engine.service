@@ -1,5 +1,5 @@
 [Unit]
-Description=Cyxapuk AI isolated Gemma engine
+Description=Cyxapuk AI isolated CPU model engine
 After=network.target
 
 [Service]
