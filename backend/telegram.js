@@ -2,9 +2,11 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { version } from './config.js';
 import { availableParallelism, freemem } from 'node:os';
 import { performance } from 'node:perf_hooks';
-import { activeModel, modelCatalog, modelById, installed, recommendation, ModelManager } from './models.js';
+import { randomBytes } from 'node:crypto';
+import { categories, categoryModels, modelCategory, searchModels } from './model-search.js';
+import { activeModel, modelById, installed, recommendation, ModelManager } from './models.js';
 import { createPanelSender, escapeHtml, paragraphs, table, details } from './rich.js';
-import { mediaCatalog, mediaById, mediaInstalled, mediaRecommendation, MediaModelManager } from './media-models.js';
+import { mediaById, mediaInstalled, mediaRecommendation, MediaModelManager } from './media-models.js';
 import { checkUpdate, updateState, requestUpdate } from './updates.js';
 import { generate, validate } from './generation.js';
 import { HttpError } from './http.js';
@@ -25,11 +27,9 @@ const back = navigate('Главное меню','menu');
 const keysBack = navigate('API-ключи','keys');
 const statusBack = navigate('Состояние','status');
 const modelsBack = navigate('Каталог моделей','models');
-const categories = Object.freeze({text:'Текстовые модели',voice:'Генерация голоса',video:'Генерация видео'});
 const pageSize = 6;
-const textModels = [...modelCatalog].sort((a,b)=>a.ram-b.ram||a.bytes-b.bytes||a.id.localeCompare(b.id));
 const categoryBack = (category,model) => {
-  const index=category==='text'&&model?textModels.findIndex(item=>item.id===model.id):-1;
+  const index=model?categoryModels(category).findIndex(item=>item.id===model.id):-1;
   const page=index>=0?Math.floor(index/pageSize):0;
   return navigate(categories[category],'models:'+category+(page?':'+page:''));
 };
@@ -65,6 +65,7 @@ export function answerPanel(model, result, duration, waiting) {
 export async function startBot({cfg,store,queue,signal}) {
   const endpoint = 'https://api.telegram.org/bot' + cfg.botToken;
   const sessions = new Map();
+  const searches = new Map();
   const testing = new Set();
   async function call(method, payload, timeout=15000) {
     const response = await fetch(endpoint + '/' + method,{
@@ -109,21 +110,22 @@ export async function startBot({cfg,store,queue,signal}) {
 
   async function modelsMenu(chat) {
     const rows = Object.entries(categories).map(([category,label])=>{
-      const catalog = category==='text' ? modelCatalog : mediaCatalog.filter(model=>model.category===category);
+      const catalog = categoryModels(category);
       const count = catalog.filter(model=>category==='text'?installed(cfg,model):mediaInstalled(cfg,model)).length;
       return [label, count+'/'+catalog.length+' установлено'];
     });
     const text='Выберите тип модели. Ничего не скачивается без подтверждения.';
     return panel(chat,{title:'Каталог моделей',icon:'bot',
       body:table(rows)+paragraphs(text),text:rows.map(([k,v])=>k+': '+v).join('\n')+'\n\n'+text,
-      markup:{inline_keyboard:[...Object.entries(categories).map(([id,label])=>[button(label,'models:'+id)]),...back.inline_keyboard]}});
+      markup:{inline_keyboard:[[button('Поиск моделей','modelsearch',undefined,'primary')],
+        ...Object.entries(categories).map(([id,label])=>[button(label,'models:'+id)]),...back.inline_keyboard]}});
   }
 
   async function categoryMenu(chat,category,page=0) {
     if (!Object.hasOwn(categories,category)) return modelsMenu(chat);
     const hardware=await resources();
     const isText=category==='text';
-    const catalog=isText?textModels:mediaCatalog.filter(model=>model.category===category);
+    const catalog=categoryModels(category);
     const pages=Math.max(1,Math.ceil(catalog.length/pageSize));
     page=Math.max(0,Math.min(pages-1,Number.isSafeInteger(page)?page:0));
     const rows=catalog.slice(page*pageSize,(page+1)*pageSize).map(model=>{
@@ -144,6 +146,7 @@ export async function startBot({cfg,store,queue,signal}) {
     if (page+1<pages) pagination.push(button('Следующая →','models:'+category+':'+(page+1)));
     const legend='🟢 Рекомендуется · 🔴 повышенные требования. Цвет не запрещает скачивание.';
     const note=isText?'':category==='voice'?'Можно скачать файлы голосов; движок Piper и голосовой API пока не подключены.':
+      category==='stt'?'Whisper: преобразование речи в текст. Можно скачать файлы; движок whisper.cpp и аудио API пока не подключены.':
       'Файлы для отдельного видеодвижка. Для генерации требуется GPU; видеодвижок и API пока не подключены.';
     const text=[hardwareText,...descriptions,pending,legend,note].filter(Boolean).join('\n\n');
     return panel(chat,{title:categories[category],icon:'bot',
@@ -154,6 +157,48 @@ export async function startBot({cfg,store,queue,signal}) {
           'model:'+model.id,undefined,fit?'success':'danger')]),
         ...(pagination.length?[pagination]:[]),
         ...(progress?[[button('Обновить статус','models:'+category+':'+page,'stats')]]:[]),...modelsBack.inline_keyboard]}});
+  }
+
+  async function searchPrompt(chat,id) {
+    searches.delete(id);
+    sessions.set(id,{type:'modelsearch',expires:Date.now()+300000});
+    const text='Введите название, ID, тег Ollama или тип модели. Например: Qwen, Whisper, русский, распознавание речи.';
+    return panel(chat,{title:'Поиск моделей',icon:'bot',body:paragraphs(text),text,markup:modelsBack});
+  }
+
+  function searchNavigation(search,page) {
+    return navigate('Результаты поиска','searchresults:'+search.token+':'+page);
+  }
+
+  async function searchResults(chat,search,page=0) {
+    const count=search.models.length;
+    const pages=Math.max(1,Math.ceil(count/pageSize));
+    page=Math.max(0,Math.min(pages-1,Number.isSafeInteger(page)?page:0));
+    const hardware=count?await resources():null;
+    const rows=search.models.slice(page*pageSize,(page+1)*pageSize).map((model,index)=>{
+      const category=modelCategory(model);
+      const isText=category==='text';
+      const onDisk=isText?installed(cfg,model):mediaInstalled(cfg,model);
+      const fit=isText?recommendation(model,hardware,cfg.context).recommended:mediaRecommendation(model,hardware);
+      const state=onDisk?(isText&&selected().id===model.id?'Активна':'Установлена'):'Не установлена';
+      return {model,category,fit,state,index:page*pageSize+index};
+    });
+    const header='Запрос: '+search.query+'\n'+(count?'Найдено: '+count+' · '+(page*pageSize+1)+'–'+Math.min((page+1)*pageSize,count):'Ничего не найдено. Попробуйте другое название или тег.');
+    const descriptions=rows.map(({model,category,fit,state})=>
+      (fit?'🟢 ':'🔴 ')+model.name+' · '+state+'\n'+categories[category]+' · '+formatMB(model.bytes)+'\n'+model.id);
+    const pagination=[];
+    if (page>0) pagination.push(button('◀ Предыдущая','searchresults:'+search.token+':'+(page-1)));
+    if (page+1<pages) pagination.push(button('Следующая →','searchresults:'+search.token+':'+(page+1)));
+    const legend=count?'🟢 Рекомендуется · 🔴 повышенные требования. Цвет не запрещает скачивание.':'';
+    return panel(chat,{title:'Результаты поиска',icon:'bot',
+      body:paragraphs(header)+descriptions.map(item=>'<hr/>'+paragraphs(item)).join('')+(legend?'<footer>'+escapeHtml(legend)+'</footer>':''),
+      text:[header,...descriptions,legend].filter(Boolean).join('\n\n'),
+      markup:{inline_keyboard:[
+        ...rows.map(({model,fit,state,index})=>[button(model.name+(state==='Активна'?' ✓':state==='Установлена'?' · Установлена':' ↓'),
+          'searchmodel:'+search.token+':'+index,undefined,fit?'success':'danger')]),
+        ...(pagination.length?[pagination]:[]),
+        [button('Новый поиск','modelsearch',undefined,'primary')],...modelsBack.inline_keyboard
+      ]}});
   }
 
   async function modelMenu(chat,model,options={}) {
@@ -168,6 +213,9 @@ export async function startBot({cfg,store,queue,signal}) {
       ['Размер',formatMB(model.bytes)],
       ...(model.ram?[['Оценка RAM',model.ram+' МБ']]:[]),
       ...(model.ollamaTag?[['Тег Ollama',model.ollamaTag],['Лицензия',model.license]]:[]),
+      ...(model.language?[['Языки',model.language]]:[]),
+      ...(model.engine?[['Движок',model.engine]]:[]),
+      ...(!isText&&model.license?[['Лицензия',model.license]]:[]),
     ];
     const note=[options.notice,model.description,model.note,
       model.ollamaTag?'Веса GGUF из Ollama запускаются через llama.cpp. Оценка RAM ориентировочная; учитывайте лимит движка.':'',
@@ -176,25 +224,25 @@ export async function startBot({cfg,store,queue,signal}) {
     const actions=[];
     if (onDisk) {
       actions.push([{text:isText?'Скопировать ID модели':'Скопировать ID пакета',copy_text:{text:model.id},style:'primary'}]);
-      if (isText&&!active) actions.push([button('Сделать активной','selectmodel:'+model.id,'success','success')]);
+      if (isText&&!active) actions.push([button('Сделать активной',options.selectAction||'selectmodel:'+model.id,'success','success')]);
     } else {
-      actions.push([button(isText?'Установить модель':'Скачать файлы · '+formatMB(model.bytes),'installmodel:'+model.id,'add','primary')]);
+      actions.push([button(isText?'Установить модель':'Скачать файлы · '+formatMB(model.bytes),options.installAction||'installmodel:'+model.id,'add','primary')]);
     }
     if (model.ollamaTag) actions.push([{text:'Источник Ollama и лицензия',url:'https://ollama.com/library/'+model.ollamaTag}]);
     else if (!isText) actions.push([{text:'Источник и условия использования',url:'https://huggingface.co/'+model.repo}]);
     return panel(chat,{title:model.name,icon:'bot',editId:options.editId,
       body:table(rows)+(note?paragraphs(note):''),
       text:[...rows.map(([k,v])=>k+': '+v),note].filter(Boolean).join('\n'),
-      markup:{inline_keyboard:[...actions,...categoryBack(category,model).inline_keyboard]}});
+      markup:{inline_keyboard:[...actions,...(options.nav||categoryBack(category,model)).inline_keyboard]}});
   }
 
-  async function chooseModel(chat,model) {
+  async function chooseModel(chat,model,options={}) {
     const category=model.category||'text';
     const isText=category==='text';
-    const nav=categoryBack(category,model);
+    const nav=options.nav||categoryBack(category,model);
     if (activeDownload()) return send(chat,'Уже выполняется загрузка или проверка модели.',nav,'settings');
     const wasInstalled=isText?installed(cfg,model):mediaInstalled(cfg,model);
-    if (!isText&&wasInstalled) return modelMenu(chat,model);
+    if (!isText&&wasInstalled) return modelMenu(chat,model,options);
     const task=isText?manager.select(model,signal):mediaManager.install(model,signal);
     const outcome=task.then(()=>({ok:true}),error=>({ok:false,error}));
     const title=wasInstalled?'Проверка модели':'Загрузка модели';
@@ -216,9 +264,9 @@ export async function startBot({cfg,store,queue,signal}) {
       clearInterval(progressTimer);
       await progressEdit;
       if (signal.aborted) return;
-      if (result.ok) return modelMenu(chat,model,{editId:message?.message_id,notice:isText?
+      if (result.ok) return modelMenu(chat,model,{...options,editId:message?.message_id,notice:isText?
         'Модель выбрана. Движок загрузит её при следующем запросе.':
-        'Файлы скачаны и проверены. Для генерации нужен отдельный движок.'});
+        category==='stt'?'Файлы скачаны и проверены. Для распознавания речи нужен отдельный движок whisper.cpp.':'Файлы скачаны и проверены. Для генерации нужен отдельный движок.'});
       const reason=result.error?.message==='На диске недостаточно места.'?'На диске недостаточно места.':'Не удалось скачать или проверить файлы. Проверьте место на диске и доступ к источнику модели.';
       await panel(chat,{title:'Ошибка установки',icon:'error',body:paragraphs(reason),text:reason,markup:nav,editId:message?.message_id});
     }).catch(()=>{});
@@ -313,10 +361,51 @@ export async function startBot({cfg,store,queue,signal}) {
       if (session.type==='key') return keysMenu(chat,id);
       if (session.type==='limit'||session.type==='restore') return keyMenu(chat,id,session.key);
       if (session.type==='test') return statusMenu(chat);
+      if (session.type==='modelsearch') return modelsMenu(chat);
+    }
+    if (!cb && session?.type==='modelsearch' && !value.startsWith('/')) {
+      if (session.expires<=Date.now()) {
+        sessions.delete(id);
+        return searchPrompt(chat,id);
+      }
+      const query=(msg.text||'').trim();
+      if (!query || query.length>120 || !/[\p{L}\p{N}]/u.test(query)) {
+        return send(chat,'Введите название или тег модели (до 120 символов).',modelsBack,'error');
+      }
+      sessions.delete(id);
+      const search={token:randomBytes(6).toString('hex'),query,models:searchModels(query),expires:Date.now()+600000};
+      searches.set(id,search);
+      return searchResults(chat,search);
+    }
+    if (value==='/modelsearch' || (cb&&value==='modelsearch')) return searchPrompt(chat,id);
+    if (cb && /^search(results|model|install|select):[a-f0-9]{12}:[0-9]+$/.test(value)) {
+      const [action,token,indexString]=value.split(':');
+      const search=searches.get(id);
+      const index=Number(indexString);
+      if (!search || search.token!==token || search.expires<=Date.now() || !Number.isSafeInteger(index)) {
+        return send(chat,'Результаты поиска устарели. Начните новый поиск.',{
+          inline_keyboard:[[button('Новый поиск','modelsearch',undefined,'primary')],...modelsBack.inline_keyboard]
+        },'settings');
+      }
+      search.expires=Date.now()+600000;
+      if (action==='searchresults') return searchResults(chat,search,index);
+      const model=search.models[index];
+      if (!model) return searchResults(chat,search);
+      const options={
+        nav:searchNavigation(search,Math.floor(index/pageSize)),
+        installAction:'searchinstall:'+token+':'+index,
+        selectAction:'searchselect:'+token+':'+index,
+      };
+      const isText=modelCategory(model)==='text';
+      const onDisk=isText?installed(cfg,model):mediaInstalled(cfg,model);
+      if (action==='searchinstall' && !onDisk || action==='searchselect' && isText && onDisk && selected().id!==model.id) {
+        return chooseModel(chat,model,options);
+      }
+      return modelMenu(chat,model,options);
     }
     if (['/start','/menu','menu','/cancel'].includes(value)) return mainMenu(chat);
     if (value==='models'||value==='/models') return modelsMenu(chat);
-    if (/^models:(text|voice|video)(:[0-9]+)?$/.test(value)) {
+    if (/^models:(text|voice|stt|video)(:[0-9]+)?$/.test(value)) {
       const [,category,page]=value.split(':');
       return categoryMenu(chat,category,page===undefined?0:Number(page));
     }
