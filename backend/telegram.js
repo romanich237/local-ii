@@ -4,7 +4,10 @@ import { availableParallelism, freemem } from 'node:os';
 import { performance } from 'node:perf_hooks';
 import { randomBytes } from 'node:crypto';
 import { categories, categoryModels, modelCategory, searchModels } from './model-search.js';
+import { searchOllama, ollamaSearchUrl } from './ollama-search.js';
+import { verifyIntegrity } from './integrity.js';
 import { deleteModels, storedModel } from './model-storage.js';
+import { auxiliaryModels } from './auxiliary.js';
 import { activeModel, modelById, installed, recommendation, ModelManager } from './models.js';
 import { createPanelSender, escapeHtml, paragraphs, table, details } from './rich.js';
 import { mediaById, mediaInstalled, mediaRecommendation, MediaModelManager } from './media-models.js';
@@ -87,7 +90,8 @@ export async function startBot({cfg,store,queue,signal}) {
   const panel = createPanelSender(call, send);
   const manager = new ModelManager(cfg, store);
   const mediaManager = new MediaModelManager(cfg);
-  const activeDownload = () => manager.progress || mediaManager.progress;
+  let verification=null;
+  const activeDownload = () => manager.progress || mediaManager.progress || verification;
   const modelEntry = id => modelById(id) || mediaById(id);
   const selected = () => activeModel(cfg, store);
   async function resources() {
@@ -141,15 +145,15 @@ export async function startBot({cfg,store,queue,signal}) {
       (fit?'🟢 ':'🔴 ')+model.name+' · '+state+'\n'+formatMB(model.bytes)+' · '+(model.quant||model.format)+'\n'+(model.ollamaTag?'Ollama · ':'')+model.description);
     const progress=activeDownload();
     const running=progress?modelEntry(progress.id):null;
-    const pending=running?'Загрузка: '+running.name+' · '+Math.floor(progress.bytes/running.bytes*100)+'%':'';
+    const pending=running?(progress.phase==='verifying'?'Проверка: ':'Загрузка: ')+running.name+' · '+Math.floor(progress.bytes/running.bytes*100)+'%':'';
     const pageText=pages>1?'Модели '+(page*pageSize+1)+'–'+Math.min((page+1)*pageSize,catalog.length)+' из '+catalog.length:'';
     const hardwareText=['Доступно RAM: '+hardware.available_mb+' МБ · CPU: '+hardware.cores,pageText].filter(Boolean).join('\n');
     const pagination=[];
     if (page>0) pagination.push(button('◀ Предыдущая','models:'+category+':'+(page-1)));
     if (page+1<pages) pagination.push(button('Следующая →','models:'+category+':'+(page+1)));
     const legend='🟢 Рекомендуется · 🔴 повышенные требования. Цвет не запрещает скачивание.';
-    const note=isText?'':category==='voice'?'Можно скачать файлы голосов; движок Piper и голосовой API пока не подключены.':
-      category==='stt'?'Whisper: преобразование речи в текст. Можно скачать файлы; движок whisper.cpp и аудио API пока не подключены.':
+    const note=isText?'':category==='voice'?'Скачайте файлы голосов. Для API синтеза требуется настроить PIPER_BIN на сервере.':
+      category==='stt'?'Whisper: преобразование речи в текст. Для API требуется настроить WHISPER_BIN на сервере.':
       'Файлы для отдельного видеодвижка. Для генерации требуется GPU; видеодвижок и API пока не подключены.';
     const text=[hardwareText,...descriptions,pending,legend,note].filter(Boolean).join('\n\n');
     return panel(chat,{title:categories[category],icon:'bot',
@@ -200,8 +204,46 @@ export async function startBot({cfg,store,queue,signal}) {
         ...rows.map(({model,fit,state,index})=>[button(model.name+(state==='Активна'?' ✓':state==='Установлена'?' · Установлена':' ↓'),
           'searchmodel:'+search.token+':'+index,undefined,fit?'success':'danger')]),
         ...(pagination.length?[pagination]:[]),
-        [button('Новый поиск','modelsearch',undefined,'primary')],...modelsBack.inline_keyboard
+        [button('Искать в Ollama','ollamasearch:'+search.token+':1','bot','primary')],
+        [button('Новый поиск','modelsearch')],...modelsBack.inline_keyboard
       ]}});
+  }
+
+  async function remoteSearch(chat,search,page) {
+    const nav=navigate('Локальные результаты','searchresults:'+search.token+':0');
+    const url=ollamaSearchUrl(search.query,page);
+    try {
+      const result=await searchOllama(search.query,page,signal);
+      const rows=result.models.map(model=>[{text:model.name,url:model.url}]);
+      const pagination=[];
+      if (page>1) pagination.push(button('◀ Предыдущая','ollamasearch:'+search.token+':'+(page-1)));
+      if (result.hasMore&&page<100) pagination.push(button('Следующая →','ollamasearch:'+search.token+':'+(page+1)));
+      const text='Запрос: '+search.query+'\nСтраница '+page+' · '+result.models.length+' результатов.\nВыберите модель, чтобы открыть официальный сайт. Для установки через бота используйте проверенные модели локального каталога.';
+      return panel(chat,{title:'Публичный каталог Ollama',icon:'bot',body:paragraphs(text),text,markup:{inline_keyboard:[
+        ...rows,...(pagination.length?[pagination]:[]),[{text:'Открыть поиск на сайте',url}],...nav.inline_keyboard]}});
+    } catch {
+      return send(chat,'Не удалось получить результаты Ollama. Попробуйте снова или откройте поиск на сайте.',{
+        inline_keyboard:[[{text:'Открыть поиск Ollama',url}],...nav.inline_keyboard]
+      },'error');
+    }
+  }
+
+  async function checkIntegrity(chat,model) {
+    const nav=categoryBack(modelCategory(model),model);
+    if (activeDownload() || queue.maintenance) return send(chat,'Дождитесь окончания обслуживания моделей.',nav,'settings');
+    verification={id:model.id,bytes:0,phase:'verifying'};
+    const task=verifyIntegrity(cfg,model,signal,bytes=>{if(verification)verification.bytes=bytes;});
+    const result=task.then(value=>({value}),()=>({error:true}));
+    const progress=await panel(chat,{title:'Проверка целостности',icon:'settings',
+      body:paragraphs(model.name+'\nСверяем размер и SHA-256 всех файлов.'),text:model.name+'\nСверяем размер и SHA-256 всех файлов.',markup:nav}).catch(()=>null);
+    void result.then(async ({value,error})=>{
+      if (signal.aborted) return;
+      if (error) return send(chat,'Не удалось завершить проверку.',nav,'error');
+      const text=value.ok?'Размер и SHA-256 совпадают. Проверено файлов: '+value.checked:
+        'Целостность нарушена. Удалите и скачайте модель повторно.\n'+value.failures.map(item=>item.file+': '+item.reason).join('\n');
+      return panel(chat,{title:value.ok?'Целостность подтверждена':'Модель повреждена',icon:value.ok?'success':'error',
+        body:paragraphs(text),text,markup:{inline_keyboard:[[button('Карточка модели','model:'+model.id)],...nav.inline_keyboard]},editId:progress?.message_id});
+    }).catch(()=>{}).finally(()=>{verification=null;});
   }
 
   async function modelMenu(chat,model,options={}) {
@@ -231,6 +273,7 @@ export async function startBot({cfg,store,queue,signal}) {
     } else {
       actions.push([button(isText?'Установить модель':'Скачать файлы · '+formatMB(model.bytes),options.installAction||'installmodel:'+model.id,'add','primary')]);
     }
+    if (await storedModel(cfg,model)) actions.push([button('Проверить целостность','verify:'+model.id,'settings')]);
     if (await storedModel(cfg,model)) actions.push([button('Удалить модель','deletemodel:'+model.id,undefined,'danger')]);
     if (model.ollamaTag) actions.push([{text:'Источник Ollama и лицензия',url:'https://ollama.com/library/'+model.ollamaTag}]);
     else if (!isText) actions.push([{text:'Источник и условия использования',url:'https://huggingface.co/'+model.repo}]);
@@ -297,13 +340,15 @@ export async function startBot({cfg,store,queue,signal}) {
     if (!key?.active) return send(chat,'Ключ не найден или уже отозван.',keysBack,'error');
     const usage=store.usage(keyId);
     const token=store.secret(keyId,owner);
-    const rows=[['Проект',key.label],['Ключ',key.prefix+'…'],['Лимит в сутки',String(key.daily)],
+    let access='Все модели';
+    if (key.allowed_models!==null&&key.allowed_models!==undefined) {try {access=JSON.parse(key.allowed_models).join(', ')||'Нет доступа';} catch {access='Нет доступа';}}
+    const rows=[['Проект',key.label],['Ключ',key.prefix+'…'],['Лимит в сутки',String(key.daily)],['Доступ к моделям',access],
       ['Запросы сегодня (UTC)',usage.requests+'/'+key.daily]];
     const hint=token?'Не передавайте ключ посторонним.':'Полный ключ не сохранён. Можно привязать ранее сохранённый оригинал или создать новый ключ.';
     const markup={inline_keyboard:[
       token?[{text:'Скопировать API-ключ',copy_text:{text:token},style:'primary'}]:
         [button('Привязать сохранённый ключ','keyrestore:'+keyId,'key')],
-      [button('Изменить лимит','keylimit:'+keyId,'settings')],
+      [button('Изменить лимит','keylimit:'+keyId,'settings'),button('Доступ к моделям','keyaccess:'+keyId)],
       [button(key.prefix.startsWith('cyx_')?'Перевыпустить в sk-':'Перевыпустить ключ','keyrotate:'+keyId,'settings')],
       [button('Отозвать ключ','keyrevoke:'+keyId,'error','danger')],
       ...keysBack.inline_keyboard
@@ -444,6 +489,20 @@ export async function startBot({cfg,store,queue,signal}) {
     const queuedAt=performance.now();
     let startedAt;
     let task;
+    let partial='';
+    let rendered='';
+    let editing;
+    let done=false;
+    let messageId;
+    function updatePartial() {
+      if (done||editing||!messageId||!partial||partial===rendered||requestSignal.aborted||dialogs.get(id)!==dialog) return;
+      const limit=3500;
+      const visible=Array.from(partial).slice(0,limit).join('');
+      if (visible===rendered) return;
+      rendered=visible;
+      editing=panel(chat,{title:'Модель отвечает…',icon:'bot',body:paragraphs(visible),text:visible,
+        markup:stopActions(dialog,pending),editId:messageId,editOnly:true}).catch(()=>{}).finally(()=>{editing=undefined;});
+    }
     try {
       // Общая очередь с API и один активный запрос на диалог.
       queue.assertSpace();
@@ -451,7 +510,7 @@ export async function startBot({cfg,store,queue,signal}) {
       task=queue.add(async ()=>{
         if (store.paused()) throw new HttpError(503,'Генерация приостановлена.','paused');
         startedAt=performance.now();
-        const data=await converse({dialog,question,cfg,signal:requestSignal});
+        const data=await converse({dialog,question,cfg,signal:requestSignal,onDelta:delta=>{partial+=delta;}});
         return {...data,duration:performance.now()-startedAt,waiting:startedAt-queuedAt};
       },requestSignal);
     } catch(error) {
@@ -463,7 +522,12 @@ export async function startBot({cfg,store,queue,signal}) {
       body:paragraphs(model.name+'\nЗапрос в очереди или уже обрабатывается.'),
       text:model.name+'\nЗапрос в очереди или уже обрабатывается.',
       markup:stopActions(dialog,pending)}).catch(()=>null);
+    messageId=progress?.message_id;
+    const interval=setInterval(updatePartial,1500);
+    interval.unref();
+    updatePartial();
     void outcome.then(async ({data,error,duration,waiting})=>{
+      done=true;clearInterval(interval);await editing;
       const current=dialogs.get(id)===dialog;
       if (dialog.pending===pending) dialog.pending=null;
       if (signal.aborted) return;
@@ -535,7 +599,7 @@ export async function startBot({cfg,store,queue,signal}) {
     if (cb || value.startsWith('/')) sessions.delete(id);
     if (value==='/cancel'&&session) {
       if (session.type==='key') return keysMenu(chat,id);
-      if (session.type==='limit'||session.type==='restore') return keyMenu(chat,id,session.key);
+      if (session.type==='limit'||session.type==='restore'||session.type==='modelaccess') return keyMenu(chat,id,session.key);
       if (session.type==='modelsearch') return modelsMenu(chat);
     }
     if (!cb && session?.type==='modelsearch' && !value.startsWith('/')) {
@@ -556,6 +620,17 @@ export async function startBot({cfg,store,queue,signal}) {
     if (cb && /^chat:models:[0-9]+$/.test(value)) return chatModels(chat,Number(value.split(':').at(-1)));
     if (cb && value.startsWith('chat:model:')) return openDialog(chat,id,modelById(value.slice('chat:model:'.length)));
     if (value==='/modelsearch' || (cb&&value==='modelsearch')) return searchPrompt(chat,id);
+    if (cb && /^ollamasearch:[a-f0-9]{12}:[0-9]+$/.test(value)) {
+      const [,token,page]=value.split(':');
+      const search=searches.get(id);
+      if (!search||search.token!==token||search.expires<=Date.now()) return searchPrompt(chat,id);
+      search.expires=Date.now()+600000;
+      return remoteSearch(chat,search,Math.max(1,Math.min(100,Number(page)||1)));
+    }
+    if (cb && value.startsWith('verify:')) {
+      const model=modelEntry(value.slice(7));
+      return model?checkIntegrity(chat,model):modelsMenu(chat);
+    }
     if (cb && /^search(results|model|install|select):[a-f0-9]{12}:[0-9]+$/.test(value)) {
       const [action,token,indexString]=value.split(':');
       const search=searches.get(id);
@@ -607,6 +682,15 @@ export async function startBot({cfg,store,queue,signal}) {
     if (cb && value.startsWith('deletemodel:')) {
       const model=modelEntry(value.slice('deletemodel:'.length));
       return model?confirmAction(chat,id,'delete',model):modelsMenu(chat);
+    }
+    if (cb && /^keyaccess:[0-9]+$/.test(value)) {
+      const keyId=Number(value.split(':')[1]);
+      if (!store.get(keyId,id)?.active) return keysMenu(chat,id);
+      sessions.set(id,{type:'modelaccess',key:keyId,expires:Date.now()+300000});
+      const models=[...Object.keys(categories).flatMap(category=>categoryModels(category)).filter(model=>modelCategory(model)!=='video').map(model=>model.id),
+        ...auxiliaryModels(cfg).map(model=>model.id)];
+      const text='Введите ID разрешённых моделей через запятую. * — все модели; - — запретить все. Для local-ai проверяется ID фактической модели.\n\n'+[...new Set(models)].join(', ');
+      return send(chat,text,navigate('Ключ','key:'+keyId),'settings');
     }
     if (cb && /^keyrotate:[0-9]+$/.test(value)) {
       const keyId=Number(value.split(':')[1]);
@@ -713,6 +797,16 @@ export async function startBot({cfg,store,queue,signal}) {
         if(!Number.isInteger(daily)||daily<1||daily>100000)return send(chat,'Некорректный лимит.',navigate('Ключ','key:'+session.key),'error');
         const updated = store.limit(session.key, id, daily);
         return keyMenu(chat,id,session.key,updated?'Лимит изменён.':'Ключ не найден.');
+      }
+      if(session.type==='modelaccess'){
+        const input=value.trim();
+        const ids=input==='*'?null:input==='-'?[]:input.split(',').map(item=>item.trim()).filter(Boolean);
+        if (ids!==null && (ids.length>100||ids.some(modelId=>!(modelById(modelId)||mediaById(modelId)&&mediaById(modelId).category!=='video'||Object.hasOwn(cfg.embeddingModels||{},modelId))))) {
+          sessions.set(id,session);
+          return send(chat,'Укажите существующие ID моделей, * или -.',navigate('Ключ','key:'+session.key),'error');
+        }
+        const updated=store.modelAccess(session.key,id,ids);
+        return keyMenu(chat,id,session.key,updated?'Доступ к моделям изменён.':'Ключ не найден.');
       }
       if(session.type==='restore'){
         const restored=store.restoreSecret(session.key,id,value.trim());

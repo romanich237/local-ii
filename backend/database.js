@@ -27,8 +27,11 @@ export class Store {
     if (!this.db.prepare("PRAGMA table_info(keys)").all().some(column=>column.name==='encrypted')) {
       this.db.exec('ALTER TABLE keys ADD COLUMN encrypted TEXT');
     }
+    if (!this.db.prepare("PRAGMA table_info(keys)").all().some(column=>column.name==='allowed_models')) {
+      this.db.exec('ALTER TABLE keys ADD COLUMN allowed_models TEXT');
+    }
     this.statements = {
-      auth: this.db.prepare('SELECT id,daily,digest FROM keys WHERE digest=? AND active=1'),
+      auth: this.db.prepare('SELECT id,daily,digest,allowed_models FROM keys WHERE digest=? AND active=1'),
       current: this.db.prepare('SELECT daily,active,digest FROM keys WHERE id=?'),
       usage: this.db.prepare('SELECT requests,prompt_tokens,completion_tokens,errors FROM usage WHERE key_id=? AND day=?'),
       reserve: this.db.prepare('INSERT INTO usage(key_id,day,requests) VALUES(?,?,1) ON CONFLICT(key_id,day) DO UPDATE SET requests=requests+1'),
@@ -56,7 +59,7 @@ export class Store {
     } catch { return null; }
   }
   get(id, owner) {
-    return this.db.prepare('SELECT id,label,prefix,daily,active,created FROM keys WHERE id=? AND owner=?').get(id,String(owner));
+    return this.db.prepare('SELECT id,label,prefix,daily,active,created,allowed_models FROM keys WHERE id=? AND owner=?').get(id,String(owner));
   }
   restoreSecret(id, owner, token) {
     if (!this.encryptionKey || !validToken(token)) return false;
@@ -95,6 +98,11 @@ export class Store {
   }
   limit(id, owner, daily) {
     return this.db.prepare('UPDATE keys SET daily=? WHERE id=? AND owner=? AND active=1').run(daily, id, String(owner)).changes > 0;
+  }
+  modelAccess(id,owner,models) {
+    if (models!==null && (!Array.isArray(models)||models.length>100||models.some(model=>typeof model!=='string'||!(/^[a-z0-9][a-z0-9._-]{0,47}$/.test(model))))) return false;
+    const value=models===null?null:JSON.stringify([...new Set(models)]);
+    return this.db.prepare('UPDATE keys SET allowed_models=? WHERE id=? AND owner=? AND active=1').run(value,id,String(owner)).changes>0;
   }
   usage(id) {
     return this.statements.usage.get(id, date())

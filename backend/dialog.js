@@ -1,5 +1,5 @@
 import { botMessages, completionText } from './completion.js';
-import { generate, validate } from './generation.js';
+import { generate, generateStream, validate } from './generation.js';
 import { HttpError } from './http.js';
 
 export const dialogLifetime=30*60*1000;
@@ -15,7 +15,7 @@ export function rememberTurn(dialog,user,result) {
   while (dialog.history.length>maxTurns*2 || chars(dialog.history)>maxHistoryChars) dialog.history.splice(0,2);
 }
 
-export async function converse({dialog,question,cfg,signal,infer=generate}) {
+export async function converse({dialog,question,cfg,signal,infer=generate,onDelta}) {
   const current=botMessages(question);
   const user=current.at(-1);
   const instructions=current.length>1?current.slice(0,-1):[];
@@ -28,14 +28,15 @@ export async function converse({dialog,question,cfg,signal,infer=generate}) {
   for (;;) {
     signal?.throwIfAborted();
     const messages=[...instructions,...history,user];
-    const payload=validate({model:dialog.modelId,messages},cfg);
+    const payload=validate({model:dialog.modelId,messages,stream:Boolean(onDelta)},cfg);
+    let emitted=false;
     try {
-      const result=await infer(payload,cfg,signal);
+      const result=onDelta?await generateStream(payload,cfg,signal,delta=>{emitted=true;return onDelta(delta);}):await infer(payload,cfg,signal);
       return {result,history,pruned};
     } catch (error) {
       // Ошибка контекста возникает до генерации. Сокращаем только старые пары,
       // логарифмически, чтобы не перегружать слабый CPU повторной токенизацией.
-      if (!(error instanceof HttpError) || error.code!=='context_length_exceeded' || !history.length) throw error;
+      if (!(error instanceof HttpError) || error.code!=='context_length_exceeded' || !history.length || emitted) throw error;
       history=history.slice(2*Math.ceil(history.length/4));
       pruned=true;
     }

@@ -12,6 +12,9 @@ import { body, json, failure, HttpError } from './http.js';
 import { validate } from './generation.js';
 import { completeWithRetry } from './completion.js';
 import { readModelStream, writeChunk } from './stream.js';
+import { auxiliaryRoutes, audioLimit } from './auxiliary.js';
+import { runAuxiliary } from './auxiliary-engine.js';
+import { mediaById } from './media-models.js';
 
 const cfg = config();
 const upstream = 'http://127.0.0.1:' + cfg.llamaPort;
@@ -130,6 +133,18 @@ const server = http.createServer({maxHeaderSize:8192,requestTimeout:15000,header
       busy=acquired=true;
       await stopModel();
       return json(res,200,{status:'idle'});
+    }
+    if (req.method==='POST' && req.url.startsWith('/auxiliary/') && auxiliaryRoutes.has('/v1'+req.url.slice('/auxiliary'.length))) {
+      if (busy) throw new HttpError(429,'Модель занята','model_busy');
+      busy=acquired=true;
+      const route='/v1'+req.url.slice('/auxiliary'.length);
+      const input=await body(req,route==='/v1/audio/transcriptions'?Math.ceil(audioLimit/3)*4+16384:32768);
+      const signal=AbortSignal.any([controller.signal,AbortSignal.timeout(cfg.timeout)]);
+      await stopModel();
+      const available=availableMB();
+      const model=mediaById(input?.model);
+      if (available<cfg.minAvailable || route!=='/v1/embeddings' && model?.ram>Math.min(available,memoryLimitMB()??Infinity)) throw new HttpError(503,'Недостаточно свободной памяти или лимита движка','memory_pressure');
+      return json(res,200,await runAuxiliary(route,input,cfg,signal));
     }
     if (req.method !== 'POST' || req.url !== '/generate') throw new HttpError(404,'Не найдено');
     if (busy) throw new HttpError(429, 'Модель занята', 'model_busy');

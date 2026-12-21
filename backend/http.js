@@ -34,8 +34,7 @@ export function failure(res,error,req) {
     param:null,
   },...(known&&error.usage?{usage:error.usage}:{})},headers);
 }
-export function body(req,max=32768,timeout=10000) {
-  if (!/^application\/json(?:\s*;|$)/i.test(req.headers['content-type']||'')) throw new HttpError(415,'Требуется application/json','unsupported_media_type');
+export function rawBody(req,max=32768,timeout=10000) {
   if (req.headers['content-encoding'] && req.headers['content-encoding'].toLowerCase()!=='identity') throw new HttpError(415,'Сжатое тело запроса не поддерживается','unsupported_media_type');
   const length=req.headers['content-length'];
   if (length!==undefined && (!/^\d+$/.test(length)||Number(length)>max)) throw new HttpError(413,'Слишком большой запрос','payload_too_large');
@@ -59,15 +58,18 @@ export function body(req,max=32768,timeout=10000) {
       chunks.push(chunk);
     }
     function onAbort() { finish(new HttpError(400,'Запрос прерван','invalid_request')); }
-    function onEnd() {
-      try { finish(null,JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(Buffer.concat(chunks)))); }
-      catch { finish(new HttpError(400,'Некорректный JSON')); }
-    }
+    function onEnd() { finish(null,Buffer.concat(chunks)); }
     req.on('data',onData);
     req.once('end',onEnd);
     req.once('aborted',onAbort);
     req.once('error',onAbort);
   });
+}
+export async function body(req,max=32768,timeout=10000) {
+  if (!/^application\/json(?:\s*;|$)/i.test(req.headers['content-type']||'')) throw new HttpError(415,'Требуется application/json','unsupported_media_type');
+  const bytes=await rawBody(req,max,timeout);
+  try { return JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes)); }
+  catch { throw new HttpError(400,'Некорректный JSON'); }
 }
 export function bearer(req) {
   const values=req.headersDistinct?.authorization || (req.headers.authorization?[req.headers.authorization]:[]);

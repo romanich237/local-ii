@@ -74,7 +74,7 @@ try {
   const response=result=>new Response(JSON.stringify({ok:true,result}));
   const queue=new Queue(4);
   async function awaitPanel(predicate) {
-    for(let i=0;i<150;i++){ if (predicate()) return; await sleep(5); }
+    for(let i=0;i<600;i++){ if (predicate()) return; await sleep(5); }
     throw new Error('Не дождались сообщения, шаг '+step);
   }
   globalThis.fetch=async (url,options)=>{
@@ -88,7 +88,17 @@ try {
           options.signal.addEventListener('abort',()=>{wasAborted=true;reject(new Error('abort'));},{once:true});
         });
       }
-      return new Response(JSON.stringify(answer('Ответ '+prompts.length)));
+      assert.equal(payload.stream,true);
+      const number=prompts.length;
+      const result=answer('Ответ '+number);
+      return new Response(new ReadableStream({
+        start(controller){
+          const encoder=new TextEncoder();
+          controller.enqueue(encoder.encode(JSON.stringify({type:'delta',text:'Ответ '+number})+'\n'));
+          const finish=()=>{controller.enqueue(encoder.encode(JSON.stringify({type:'done',result})+'\n'));controller.close();};
+          if(number===1) setTimeout(finish,1700);else finish();
+        }
+      }));
     }
     assert(url.startsWith('https://api.telegram.org/bottest/'));
     if (url.endsWith('/answerCallbackQuery')) return response(true);
@@ -104,8 +114,8 @@ try {
         case 2:assert.equal(find('chat').callback_data,'chat');return response([cb('chat')]);
         case 3:assert(find('chat:model:'+second.id));return response([cb('chat:model:'+second.id)]);
         case 4:assert(html().includes(second.name));return response([user('Привет')]);
-        case 5:await awaitPanel(()=>html().includes('Ответ 1'));assert(prompts[0].model===second.id);
-          assert(html().includes('Статистика генерации'));return response([user('Продолжай')]);
+        case 5:await awaitPanel(()=>html().includes('Модель отвечает…'));assert(html().includes('Ответ 1'));
+          await awaitPanel(()=>html().includes('Статистика генерации'));assert(prompts[0].model===second.id);return response([user('Продолжай')]);
         case 6:await awaitPanel(()=>html().includes('Ответ 2'));assert(prompts[1].messages.some(m=>m.role==='assistant'&&m.content==='Ответ 1'));
           return response([cb(find('chat:new:').callback_data)]);
         case 7:assert(html().includes('Диалог с ИИ'));return response([user('Новый вопрос')]);

@@ -44,7 +44,7 @@ server {
     listen $port;
     server_name $ip;
     if (\$host != $ip) { return 444; }
-    client_max_body_size 32k;
+    client_max_body_size 2m;
     access_log off;
     location / {
         proxy_pass http://127.0.0.1:$api_port;

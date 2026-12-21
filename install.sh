@@ -128,7 +128,7 @@ server {
     ssl_certificate /etc/letsencrypt/live/$domain/fullchain.pem;
     ssl_certificate_key /etc/letsencrypt/live/$domain/privkey.pem;
     ssl_protocols TLSv1.2 TLSv1.3;
-    client_max_body_size 32k;
+    client_max_body_size 2m;
     access_log off;
     location / {
         proxy_pass http://127.0.0.1:$api_port;
@@ -174,6 +174,12 @@ DEFAULT_DAILY_LIMIT=100
 MIN_AVAILABLE_MB=400
 IDLE_SECONDS=300
 GENERATION_TIMEOUT_MS=240000
+WHISPER_BIN=
+PIPER_BIN=
+OLLAMA_PORT=11434
+OLLAMA_EMBED_MODELS=
+JOB_WEBHOOK_URL=
+JOB_WEBHOOK_SECRET=
 TZ=Europe/Moscow
 ENV
 chown root:cyxapuk-ai .env
