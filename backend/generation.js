@@ -24,7 +24,7 @@ export function validate(input, cfg) {
     }
   }
   if (chars > 12000 || !messages.length || messages.at(-1).role !== 'user') throw new HttpError(400, 'Слишком длинный текст или последнее сообщение не user');
-  // Gemma не имеет отдельной роли system: встраиваем инструкцию в первое user.
+  // Для шаблонов без отдельной роли system встраиваем инструкцию в первое user.
   if (system && model.systemRole) messages.unshift({ role: 'system', content: system });
   else if (system) messages[0].content = 'Инструкция:\n' + system + '\n\nЗапрос:\n' + messages[0].content;
   const max_tokens = input.max_tokens ?? Math.min(128, cfg.maxTokens);

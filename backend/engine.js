@@ -7,6 +7,7 @@ import { config } from './config.js';
 import { availableParallelism } from 'node:os';
 import path from 'node:path';
 import { modelById, modelPath } from './models.js';
+import { modelChatArgs, modelStops } from './model-templates.js';
 import { body, json, failure, HttpError } from './http.js';
 import { validate } from './generation.js';
 import { completeWithRetry } from './completion.js';
@@ -80,7 +81,7 @@ async function startModel(model, signal) {
       '--model', modelPath(cfg, model), '--host','127.0.0.1','--port',String(cfg.llamaPort),
       '--alias',model.id,'--ctx-size',String(cfg.context),'--threads','1','--threads-batch','1',
       '--parallel','1','--batch-size','128','--ubatch-size','64','--n-gpu-layers','0',
-      '--poll','0','--no-webui','--no-context-shift','--log-disable'
+      '--poll','0','--no-webui','--no-context-shift','--log-disable', ...modelChatArgs(model)
     ], { stdio:'ignore', cwd:rootDir() });
     child = process;
     loadedModel = model.id;
@@ -129,7 +130,8 @@ const server = http.createServer(async (req,res) => {
     busy = acquired = true;
     const payload = validate(await body(req),cfg);
     const signal = AbortSignal.any([controller.signal,AbortSignal.timeout(cfg.timeout)]);
-    await startModel(modelById(payload.model), signal);
+    const model = modelById(payload.model);
+    await startModel(model, signal);
     const record = async value => {
       if (!res.headersSent) res.writeHead(200,{'Content-Type':'application/x-ndjson','Cache-Control':'no-store'});
       await writeChunk(res,JSON.stringify(value)+'\n',signal);
@@ -137,7 +139,7 @@ const server = http.createServer(async (req,res) => {
     const data = await completeWithRetry(payload, async attempt => {
       await checkContext(attempt,signal);
       const result = await fetch(upstream + '/v1/chat/completions', {
-        method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...attempt,cache_prompt:false,...(attempt.stream?{stream_options:{include_usage:true}}:{})}),signal
+        method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...attempt,stop:modelStops(model,attempt.stop),cache_prompt:false,...(attempt.stream?{stream_options:{include_usage:true}}:{})}),signal
       });
       if (!result.ok) throw new HttpError(result.status === 400 ? 400 : 503, 'Модель не смогла выполнить запрос', 'model_error');
       if (attempt.stream) return readModelStream(result,attempt,delta=>record({type:'delta',text:delta}),signal);

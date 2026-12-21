@@ -26,7 +26,13 @@ const keysBack = navigate('API-ключи','keys');
 const statusBack = navigate('Состояние','status');
 const modelsBack = navigate('Каталог моделей','models');
 const categories = Object.freeze({text:'Текстовые модели',voice:'Генерация голоса',video:'Генерация видео'});
-const categoryBack = category => navigate(categories[category],'models:'+category);
+const pageSize = 6;
+const textModels = [...modelCatalog].sort((a,b)=>a.ram-b.ram||a.bytes-b.bytes||a.id.localeCompare(b.id));
+const categoryBack = (category,model) => {
+  const index=category==='text'&&model?textModels.findIndex(item=>item.id===model.id):-1;
+  const page=index>=0?Math.floor(index/pageSize):0;
+  return navigate(categories[category],'models:'+category+(page?':'+page:''));
+};
 const answerActions = {inline_keyboard:[[button('Новый запрос','test','chat','primary')],...statusBack.inline_keyboard]};
 const formatMB = bytes => bytes>=1000000000 ? (bytes/1000000000).toFixed(2).replace('.',',')+' ГБ' : (bytes/1000000).toFixed(0)+' МБ';
 const seconds = ms => (ms / 1000).toFixed(2).replace('.', ',') + ' с';
@@ -113,23 +119,29 @@ export async function startBot({cfg,store,queue,signal}) {
       markup:{inline_keyboard:[...Object.entries(categories).map(([id,label])=>[button(label,'models:'+id)]),...back.inline_keyboard]}});
   }
 
-  async function categoryMenu(chat,category) {
+  async function categoryMenu(chat,category,page=0) {
     if (!Object.hasOwn(categories,category)) return modelsMenu(chat);
     const hardware=await resources();
     const isText=category==='text';
-    const catalog=isText?[...modelCatalog].sort((a,b)=>a.ram-b.ram):mediaCatalog.filter(model=>model.category===category);
-    const rows=catalog.map(model=>{
+    const catalog=isText?textModels:mediaCatalog.filter(model=>model.category===category);
+    const pages=Math.max(1,Math.ceil(catalog.length/pageSize));
+    page=Math.max(0,Math.min(pages-1,Number.isSafeInteger(page)?page:0));
+    const rows=catalog.slice(page*pageSize,(page+1)*pageSize).map(model=>{
       const onDisk=isText?installed(cfg,model):mediaInstalled(cfg,model);
       const fit=isText?recommendation(model,hardware,cfg.context).recommended:mediaRecommendation(model,hardware);
       const state=onDisk?(isText&&selected().id===model.id?'Активна':'Установлена'):'Не установлена';
       return {model,fit,state,onDisk};
     });
     const descriptions=rows.map(({model,fit,state})=>
-      (fit?'🟢 ':'🔴 ')+model.name+' · '+state+'\n'+formatMB(model.bytes)+' · '+(model.quant||model.format)+'\n'+model.description);
+      (fit?'🟢 ':'🔴 ')+model.name+' · '+state+'\n'+formatMB(model.bytes)+' · '+(model.quant||model.format)+'\n'+(model.ollamaTag?'Ollama · ':'')+model.description);
     const progress=activeDownload();
     const running=progress?modelEntry(progress.id):null;
     const pending=running?'Загрузка: '+running.name+' · '+Math.floor(progress.bytes/running.bytes*100)+'%':'';
-    const hardwareText='Доступно RAM: '+hardware.available_mb+' МБ · CPU: '+hardware.cores;
+    const pageText=pages>1?'Модели '+(page*pageSize+1)+'–'+Math.min((page+1)*pageSize,catalog.length)+' из '+catalog.length:'';
+    const hardwareText=['Доступно RAM: '+hardware.available_mb+' МБ · CPU: '+hardware.cores,pageText].filter(Boolean).join('\n');
+    const pagination=[];
+    if (page>0) pagination.push(button('◀ Предыдущая','models:'+category+':'+(page-1)));
+    if (page+1<pages) pagination.push(button('Следующая →','models:'+category+':'+(page+1)));
     const legend='🟢 Рекомендуется · 🔴 повышенные требования. Цвет не запрещает скачивание.';
     const note=isText?'':category==='voice'?'Можно скачать файлы голосов; движок Piper и голосовой API пока не подключены.':
       'Файлы для отдельного видеодвижка. Для генерации требуется GPU; видеодвижок и API пока не подключены.';
@@ -140,7 +152,8 @@ export async function startBot({cfg,store,queue,signal}) {
       markup:{inline_keyboard:[
         ...rows.map(({model,fit,state,onDisk})=>[button(model.name+(state==='Активна'?' ✓':onDisk?' · Установлена':' ↓'),
           'model:'+model.id,undefined,fit?'success':'danger')]),
-        ...(progress?[[button('Обновить статус','models:'+category,'stats')]]:[]),...modelsBack.inline_keyboard]}});
+        ...(pagination.length?[pagination]:[]),
+        ...(progress?[[button('Обновить статус','models:'+category+':'+page,'stats')]]:[]),...modelsBack.inline_keyboard]}});
   }
 
   async function modelMenu(chat,model,options={}) {
@@ -154,8 +167,12 @@ export async function startBot({cfg,store,queue,signal}) {
       [isText?'Квантизация':'Формат',model.quant||model.format],
       ['Размер',formatMB(model.bytes)],
       ...(model.ram?[['Оценка RAM',model.ram+' МБ']]:[]),
+      ...(model.ollamaTag?[['Тег Ollama',model.ollamaTag],['Лицензия',model.license]]:[]),
     ];
-    const note=[options.notice,model.description,model.note].filter(Boolean).join('\n\n');
+    const note=[options.notice,model.description,model.note,
+      model.ollamaTag?'Веса GGUF из Ollama запускаются через llama.cpp. Оценка RAM ориентировочная; учитывайте лимит движка.':'',
+      model.chatTemplate?.endsWith('-no-think')?'Настроена обычная текстовая генерация без режима размышлений.':''
+    ].filter(Boolean).join('\n\n');
     const actions=[];
     if (onDisk) {
       actions.push([{text:isText?'Скопировать ID модели':'Скопировать ID пакета',copy_text:{text:model.id},style:'primary'}]);
@@ -163,17 +180,18 @@ export async function startBot({cfg,store,queue,signal}) {
     } else {
       actions.push([button(isText?'Установить модель':'Скачать файлы · '+formatMB(model.bytes),'installmodel:'+model.id,'add','primary')]);
     }
-    if (!isText) actions.push([{text:'Источник и условия использования',url:'https://huggingface.co/'+model.repo}]);
+    if (model.ollamaTag) actions.push([{text:'Источник Ollama и лицензия',url:'https://ollama.com/library/'+model.ollamaTag}]);
+    else if (!isText) actions.push([{text:'Источник и условия использования',url:'https://huggingface.co/'+model.repo}]);
     return panel(chat,{title:model.name,icon:'bot',editId:options.editId,
       body:table(rows)+(note?paragraphs(note):''),
       text:[...rows.map(([k,v])=>k+': '+v),note].filter(Boolean).join('\n'),
-      markup:{inline_keyboard:[...actions,...categoryBack(category).inline_keyboard]}});
+      markup:{inline_keyboard:[...actions,...categoryBack(category,model).inline_keyboard]}});
   }
 
   async function chooseModel(chat,model) {
     const category=model.category||'text';
     const isText=category==='text';
-    const nav=categoryBack(category);
+    const nav=categoryBack(category,model);
     if (activeDownload()) return send(chat,'Уже выполняется загрузка или проверка модели.',nav,'settings');
     const wasInstalled=isText?installed(cfg,model):mediaInstalled(cfg,model);
     if (!isText&&wasInstalled) return modelMenu(chat,model);
@@ -201,7 +219,7 @@ export async function startBot({cfg,store,queue,signal}) {
       if (result.ok) return modelMenu(chat,model,{editId:message?.message_id,notice:isText?
         'Модель выбрана. Движок загрузит её при следующем запросе.':
         'Файлы скачаны и проверены. Для генерации нужен отдельный движок.'});
-      const reason=result.error?.message==='На диске недостаточно места.'?'На диске недостаточно места.':'Не удалось скачать или проверить файлы. Проверьте место на диске и доступ к Hugging Face.';
+      const reason=result.error?.message==='На диске недостаточно места.'?'На диске недостаточно места.':'Не удалось скачать или проверить файлы. Проверьте место на диске и доступ к источнику модели.';
       await panel(chat,{title:'Ошибка установки',icon:'error',body:paragraphs(reason),text:reason,markup:nav,editId:message?.message_id});
     }).catch(()=>{});
   }
@@ -298,7 +316,10 @@ export async function startBot({cfg,store,queue,signal}) {
     }
     if (['/start','/menu','menu','/cancel'].includes(value)) return mainMenu(chat);
     if (value==='models'||value==='/models') return modelsMenu(chat);
-    if (value.startsWith('models:')) return categoryMenu(chat,value.slice(7));
+    if (/^models:(text|voice|video)(:[0-9]+)?$/.test(value)) {
+      const [,category,page]=value.split(':');
+      return categoryMenu(chat,category,page===undefined?0:Number(page));
+    }
     if (value.startsWith('model:')) {
       const model=modelEntry(value.slice(6));
       return model?modelMenu(chat,model):modelsMenu(chat);

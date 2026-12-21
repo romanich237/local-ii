@@ -1,12 +1,16 @@
 import path from 'node:path';
 import { createHash } from 'node:crypto';
-import { createReadStream, createWriteStream, statSync } from 'node:fs';
+import { createReadStream, createWriteStream, readFileSync, statSync } from 'node:fs';
 import { mkdir, rename, rm, statfs } from 'node:fs/promises';
 import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
-import { manifest } from './config.js';
+import { manifest, root } from './config.js';
 
 const MiB = 1024 * 1024;
+// Не читаем сеть при запуске. Реестр Ollama закреплён по размерам и SHA-256 blob.
+export const ollamaCatalog = Object.freeze(JSON.parse(
+  readFileSync(path.join(root,'models','ollama-catalog.json'),'utf8')
+).map(model=>Object.freeze(model)));
 export const modelCatalog = Object.freeze([
   Object.freeze({ ...manifest, name: 'Gemma 3 270M IT', quant: 'Q4_K_M', owner: 'google',
     ram: 500, cores: 1, description: 'Универсальная компактная модель', systemRole: false }),
@@ -34,6 +38,7 @@ export const modelCatalog = Object.freeze([
     source: 'https://huggingface.co/TheBloke/TinyLlama-1.1B-Chat-v1.0-GGUF/resolve/52e7645ba7c309695bec7ac98f4f005b139cf465/tinyllama-1.1b-chat-v1.0.Q4_K_M.gguf',
     license: 'Apache-2.0', owner: 'TinyLlama', ram: 1100, cores: 2,
     description: 'Диалоговая модель, преимущественно английский язык', systemRole: true }),
+  ...ollamaCatalog,
 ]);
 export const defaultModel = modelCatalog[0];
 export const modelById = id => modelCatalog.find(model => model.id === id);
@@ -85,7 +90,8 @@ export class ModelManager {
   async select(model, signal) {
     if (this.progress) throw new Error('Уже выполняется загрузка или проверка модели.');
     this.progress = { id: model.id, bytes: 0, phase: 'checking' };
-    const timeout = AbortSignal.any([signal, AbortSignal.timeout(20 * 60 * 1000)]);
+    const minutes = Math.max(20, Math.min(480, Math.ceil(model.bytes / 1000000000) * 60));
+    const timeout = AbortSignal.any([signal, AbortSignal.timeout(minutes * 60 * 1000)]);
     let temporary;
     try {
       const file = modelPath(this.cfg, model);
@@ -96,10 +102,10 @@ export class ModelManager {
       if (model.id === defaultModel.id) throw new Error('Базовый файл повреждён. Выполните git lfs pull на сервере.');
       const directory = modelDirectory(this.cfg);
       await mkdir(directory, { recursive: true, mode: 0o700 });
-      const disk = await statfs(directory, { bigint: true });
-      if (disk.bavail * disk.bsize < BigInt(model.bytes + 64 * MiB)) throw new Error('На диске недостаточно места.');
       temporary = file + '.part';
       await rm(temporary, { force: true });
+      const disk = await statfs(directory, { bigint: true });
+      if (disk.bavail * disk.bsize < BigInt(model.bytes + 64 * MiB)) throw new Error('На диске недостаточно места.');
       this.progress.phase = 'downloading';
       const response = await fetch(model.source, { signal: timeout, redirect: 'follow' });
       if (!response.ok || !response.body) throw new Error('Источник модели недоступен. Попробуйте позже.');
