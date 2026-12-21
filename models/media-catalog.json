@@ -1,0 +1,259 @@
+[
+  {
+    "id": "piper-irina",
+    "name": "Piper · Ирина",
+    "category": "voice",
+    "format": "Piper / ONNX",
+    "description": "Русский женский голос",
+    "note": "Пара ONNX + конфигурация. Требуется отдельный движок Piper. Лицензия исходного датасета не указана; проверьте MODEL_CARD перед использованием.",
+    "ram": 300,
+    "repo": "rhasspy/piper-voices",
+    "revision": "496a42ec36e99a5b544de784a102fbbb35b9967d",
+    "files": [
+      {
+        "path": "ru_RU-irina-medium.onnx",
+        "sourcePath": "ru/ru_RU/irina/medium/ru_RU-irina-medium.onnx",
+        "bytes": 63221984,
+        "sha256": "4b728cb782e535c3042df35a7f29c08a720e72ceb3ad681d5bc786db4011fadd"
+      },
+      {
+        "path": "ru_RU-irina-medium.onnx.json",
+        "sourcePath": "ru/ru_RU/irina/medium/ru_RU-irina-medium.onnx.json",
+        "bytes": 6142,
+        "sha256": "f525573fbc96f2f8c07cb4a1299496bd1aee3b807c81a27f408a6a282310491f"
+      },
+      {
+        "path": "MODEL_CARD",
+        "sourcePath": "ru/ru_RU/irina/medium/MODEL_CARD",
+        "bytes": 448,
+        "sha256": "7c600e11a097c8a4ef23d37cdc3b728133b78bbe97cd832b218e832e9b438cdd"
+      }
+    ]
+  },
+  {
+    "id": "piper-dmitri",
+    "name": "Piper · Дмитрий",
+    "category": "voice",
+    "format": "Piper / ONNX",
+    "description": "Русский мужской голос",
+    "note": "Пара ONNX + конфигурация. Требуется отдельный движок Piper. Исходный датасет CC0; см. MODEL_CARD.",
+    "ram": 300,
+    "repo": "rhasspy/piper-voices",
+    "revision": "496a42ec36e99a5b544de784a102fbbb35b9967d",
+    "files": [
+      {
+        "path": "ru_RU-dmitri-medium.onnx",
+        "sourcePath": "ru/ru_RU/dmitri/medium/ru_RU-dmitri-medium.onnx",
+        "bytes": 63221984,
+        "sha256": "9ed9941bac7373f2ec1be36627e0e71a349a59ca5522d4363fd50701db05193a"
+      },
+      {
+        "path": "ru_RU-dmitri-medium.onnx.json",
+        "sourcePath": "ru/ru_RU/dmitri/medium/ru_RU-dmitri-medium.onnx.json",
+        "bytes": 6197,
+        "sha256": "c3741c9c1558fc38e902fd80d39155c32a7d019d7d17e3a43eac66b7bd3fbe09"
+      },
+      {
+        "path": "MODEL_CARD",
+        "sourcePath": "ru/ru_RU/dmitri/medium/MODEL_CARD",
+        "bytes": 454,
+        "sha256": "4da875aca6642bd96f0327705e874cbbcc44bc1790ee1d08b3fc0eb266523e5d"
+      }
+    ]
+  },
+  {
+    "id": "piper-lessac",
+    "name": "Piper · Lessac",
+    "category": "voice",
+    "format": "Piper / ONNX",
+    "description": "Английский голос",
+    "note": "Пара ONNX + конфигурация. Требуется отдельный движок Piper. Условия датасета указаны в MODEL_CARD.",
+    "ram": 300,
+    "repo": "rhasspy/piper-voices",
+    "revision": "496a42ec36e99a5b544de784a102fbbb35b9967d",
+    "files": [
+      {
+        "path": "en_US-lessac-low.onnx",
+        "sourcePath": "en/en_US/lessac/low/en_US-lessac-low.onnx",
+        "bytes": 63201294,
+        "sha256": "f7d01dde371555732c4c314111ac79672b1a5ce2fc19266ab42178fd8df7f375"
+      },
+      {
+        "path": "en_US-lessac-low.onnx.json",
+        "sourcePath": "en/en_US/lessac/low/en_US-lessac-low.onnx.json",
+        "bytes": 4882,
+        "sha256": "45754dfdebb3b8661c3fc564713772deec6e064feeb5b4e9594857dc7305193a"
+      },
+      {
+        "path": "MODEL_CARD",
+        "sourcePath": "en/en_US/lessac/low/MODEL_CARD",
+        "bytes": 345,
+        "sha256": "f4f5b5ab354ab71dd2c71b571bcd0879b259ddfabaa5169b968a60427d0b73f3"
+      }
+    ]
+  },
+  {
+    "id": "wan2.1-t2v-1.3b",
+    "name": "Wan 2.1 T2V 1.3B",
+    "category": "video",
+    "format": "Diffusers / SafeTensors",
+    "description": "Генерация видео из текста, 480p",
+    "note": "Полный набор файлов Diffusers (включая энкодер и VAE). Нужен отдельный движок с GPU; ориентир авторов — от 8,19 ГБ VRAM при оптимизированном запуске.",
+    "ram": null,
+    "repo": "Wan-AI/Wan2.1-T2V-1.3B-Diffusers",
+    "revision": "0fad780a534b6463e45facd96134c9f345acfa5b",
+    "files": [
+      {
+        "path": "README.md",
+        "sourcePath": "README.md",
+        "bytes": 18116,
+        "sha256": "816554be63d52aceaf640948c87ae0888887846ee2d2cdcc48231b3322089e37"
+      },
+      {
+        "path": "model_index.json",
+        "sourcePath": "model_index.json",
+        "bytes": 400,
+        "sha256": "b8b28e022329acf975e027579a1d2dc3de44dba28f4c909b98a880fbf5b0de7d"
+      },
+      {
+        "path": "scheduler/scheduler_config.json",
+        "sourcePath": "scheduler/scheduler_config.json",
+        "bytes": 751,
+        "sha256": "3fed2abbd9bbc301a74db01947198057ec5049808910dccab320925bf27bea6e"
+      },
+      {
+        "path": "text_encoder/config.json",
+        "sourcePath": "text_encoder/config.json",
+        "bytes": 854,
+        "sha256": "4087b6192155a4643f6d29fd326c4610103130674011ef4d0a53f8bce5de967d"
+      },
+      {
+        "path": "text_encoder/model-00001-of-00005.safetensors",
+        "sourcePath": "text_encoder/model-00001-of-00005.safetensors",
+        "bytes": 4972389712,
+        "sha256": "c0ef3a140898e228a3520c9adec60743d2e8e5b3d229651bb37f1a3921919f99"
+      },
+      {
+        "path": "text_encoder/model-00002-of-00005.safetensors",
+        "sourcePath": "text_encoder/model-00002-of-00005.safetensors",
+        "bytes": 4899225672,
+        "sha256": "481c7b2b39771c44df6dd8d13ee12ed072d731b4a650bd092885d4d52db229ad"
+      },
+      {
+        "path": "text_encoder/model-00003-of-00005.safetensors",
+        "sourcePath": "text_encoder/model-00003-of-00005.safetensors",
+        "bytes": 4966309504,
+        "sha256": "f93148bcc04052a169e1e49bfcf6125df6cf9bf243cb9c627da75266cf8e35c3"
+      },
+      {
+        "path": "text_encoder/model-00004-of-00005.safetensors",
+        "sourcePath": "text_encoder/model-00004-of-00005.safetensors",
+        "bytes": 4999880704,
+        "sha256": "a451792c739c05bca4606190cc2dd16731411bac03b4cf6aacc5767321f857c9"
+      },
+      {
+        "path": "text_encoder/model-00005-of-00005.safetensors",
+        "sourcePath": "text_encoder/model-00005-of-00005.safetensors",
+        "bytes": 2885866152,
+        "sha256": "7e76e18d224531b8197a46231cb53daf7f2f6ca707130252becf933026ac4eea"
+      },
+      {
+        "path": "text_encoder/model.safetensors.index.json",
+        "sourcePath": "text_encoder/model.safetensors.index.json",
+        "bytes": 22476,
+        "sha256": "8af791f24a6447aa30c95786f40adf23d3c9df97470d2f36159c8f1113f120b4"
+      },
+      {
+        "path": "tokenizer/special_tokens_map.json",
+        "sourcePath": "tokenizer/special_tokens_map.json",
+        "bytes": 7079,
+        "sha256": "456b58fd240a06c743a7c2cf8008bec501240d68ebd1fc4018ea569505fea270"
+      },
+      {
+        "path": "tokenizer/spiece.model",
+        "sourcePath": "tokenizer/spiece.model",
+        "bytes": 4548313,
+        "sha256": "e3909a67b780650b35cf529ac782ad2b6b26e6d1f849d3fbb6a872905f452458"
+      },
+      {
+        "path": "tokenizer/tokenizer.json",
+        "sourcePath": "tokenizer/tokenizer.json",
+        "bytes": 16837459,
+        "sha256": "20a46ac256746594ed7e1e3ef733b83fbc5a6f0922aa7480eda961743de080ef"
+      },
+      {
+        "path": "tokenizer/tokenizer_config.json",
+        "sourcePath": "tokenizer/tokenizer_config.json",
+        "bytes": 61758,
+        "sha256": "1d8d2a216bf8e70ac15b7ddcea566c4dd0433c024b39a58ca5e4c66bd78defbd"
+      },
+      {
+        "path": "transformer/config.json",
+        "sourcePath": "transformer/config.json",
+        "bytes": 465,
+        "sha256": "0b093fa072e9ff28763febe9b964ee582f566733a6d6709deb9dfba1bde16b81"
+      },
+      {
+        "path": "transformer/diffusion_pytorch_model-00001-of-00002.safetensors",
+        "sourcePath": "transformer/diffusion_pytorch_model-00001-of-00002.safetensors",
+        "bytes": 4998781576,
+        "sha256": "6d011927dbd2cc8afe53d57abab04a8fd86f615d83324770d985fb058ece3a24"
+      },
+      {
+        "path": "transformer/diffusion_pytorch_model-00002-of-00002.safetensors",
+        "sourcePath": "transformer/diffusion_pytorch_model-00002-of-00002.safetensors",
+        "bytes": 677289072,
+        "sha256": "b92ec2309b1f239af6f746431815a881afcc938abb26a4f08d9a2fd6c892f872"
+      },
+      {
+        "path": "transformer/diffusion_pytorch_model.safetensors.index.json",
+        "sourcePath": "transformer/diffusion_pytorch_model.safetensors.index.json",
+        "bytes": 73296,
+        "sha256": "dcbcf3497134a3f50557ff069dd7d2c84b5c4d8c5932472f6bdb780fb4016589"
+      },
+      {
+        "path": "vae/config.json",
+        "sourcePath": "vae/config.json",
+        "bytes": 724,
+        "sha256": "f0c1cc1d7decb5badc384f54691746a27a9aeff49f7ebca974e583389342d527"
+      },
+      {
+        "path": "vae/diffusion_pytorch_model.safetensors",
+        "sourcePath": "vae/diffusion_pytorch_model.safetensors",
+        "bytes": 507591892,
+        "sha256": "d6e524b3fffede1787a74e81b30976dce5400c4439ba64222168e607ed19e793"
+      }
+    ]
+  },
+  {
+    "id": "ltx-video-2b",
+    "name": "LTX-Video 2B Distilled FP8",
+    "category": "video",
+    "format": "SafeTensors / FP8",
+    "description": "Генерация видео из текста или изображения",
+    "note": "Только контрольная точка. Для генерации отдельно нужны совместимый движок, текстовый энкодер и другие компоненты по инструкции автора; требуется GPU.",
+    "ram": null,
+    "repo": "Lightricks/LTX-Video",
+    "revision": "8984fa25007f376c1a299016d0957a37a2f797bb",
+    "files": [
+      {
+        "path": "ltxv-2b-0.9.8-distilled-fp8.safetensors",
+        "sourcePath": "ltxv-2b-0.9.8-distilled-fp8.safetensors",
+        "bytes": 4461695684,
+        "sha256": "d6d8fa8ed3a98346787c2503ac80fb5d7cebcf80e356b79a2ba361fbadf97e15"
+      },
+      {
+        "path": "LTX-Video-Open-Weights-License-0.X.txt",
+        "sourcePath": "LTX-Video-Open-Weights-License-0.X.txt",
+        "bytes": 14536,
+        "sha256": "30eabbcc090dd3bd70cffaa14338142df82f348f7bd91b2f63f0c6099ccf50e0"
+      },
+      {
+        "path": "README.md",
+        "sourcePath": "README.md",
+        "bytes": 21065,
+        "sha256": "9d847f02c010f00a3164ff92b0f94b6a5b63e1c790ec7387f3200307e04fb2e1"
+      }
+    ]
+  }
+]

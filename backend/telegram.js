@@ -4,6 +4,8 @@ import { availableParallelism, freemem } from 'node:os';
 import { performance } from 'node:perf_hooks';
 import { activeModel, modelCatalog, modelById, installed, recommendation, ModelManager } from './models.js';
 import { createPanelSender, escapeHtml, paragraphs, table, details } from './rich.js';
+import { mediaCatalog, mediaById, mediaInstalled, mediaRecommendation, MediaModelManager } from './media-models.js';
+import { checkUpdate, updateState, requestUpdate } from './updates.js';
 import { generate, validate } from './generation.js';
 import { HttpError } from './http.js';
 import { botMessages, completionText } from './completion.js';
@@ -14,15 +16,19 @@ import { button, createTelegramSender } from './emoji.js';
 const keyboard = {
   inline_keyboard: [
     [button('API-ключи', 'keys', 'key'), button('Документация', 'docs', 'docs')],
-    [button('Тест модели', 'test', 'chat', 'primary'), button('Модели', 'models', 'bot')],
-    [button('Статистика', 'stats', 'stats'), button('Состояние', 'status', 'server')],
+    [button('Модели', 'models', 'bot'), button('Состояние сервера', 'status', 'server')],
+    [button('Статистика', 'stats', 'stats')],
   ],
 };
-const back = { inline_keyboard: [[button('← Главное меню', 'menu')]] };
-
-const modelActions = { inline_keyboard: [[button('Модели', 'models', 'bot'), button('Тест модели', 'test', 'chat')], ...back.inline_keyboard] };
-const answerActions = { inline_keyboard: [[button('Новый запрос', 'test', 'chat', 'primary'), button('Модели', 'models', 'bot')], ...back.inline_keyboard] };
-const formatMB = bytes => (bytes / 1000000).toFixed(0) + ' МБ';
+const navigate = (label, action) => ({inline_keyboard:[[button('← '+label,action)]]});
+const back = navigate('Главное меню','menu');
+const keysBack = navigate('API-ключи','keys');
+const statusBack = navigate('Состояние','status');
+const modelsBack = navigate('Каталог моделей','models');
+const categories = Object.freeze({text:'Текстовые модели',voice:'Генерация голоса',video:'Генерация видео'});
+const categoryBack = category => navigate(categories[category],'models:'+category);
+const answerActions = {inline_keyboard:[[button('Новый запрос','test','chat','primary')],...statusBack.inline_keyboard]};
+const formatMB = bytes => bytes>=1000000000 ? (bytes/1000000000).toFixed(2).replace('.',',')+' ГБ' : (bytes/1000000).toFixed(0)+' МБ';
 const seconds = ms => (ms / 1000).toFixed(2).replace('.', ',') + ' с';
 const tokenCount = value => Number.isSafeInteger(value) && value >= 0 ? String(value) : '—';
 
@@ -71,6 +77,9 @@ export async function startBot({cfg,store,queue,signal}) {
   const send = createTelegramSender(call);
   const panel = createPanelSender(call, send);
   const manager = new ModelManager(cfg, store);
+  const mediaManager = new MediaModelManager(cfg);
+  const activeDownload = () => manager.progress || mediaManager.progress;
+  const modelEntry = id => modelById(id) || mediaById(id);
   const selected = () => activeModel(cfg, store);
   async function resources() {
     try {
@@ -93,90 +102,110 @@ export async function startBot({cfg,store,queue,signal}) {
   }
 
   async function modelsMenu(chat) {
-    const hardware = await resources();
-    const current = selected();
-    const rows = modelCatalog.map(model => {
-      const fit = recommendation(model, hardware, cfg.context);
-      const state = !installed(cfg, model) ? 'Скачать' : model.id === current.id ? 'Активна' : 'На сервере';
-      return { model, fit, state };
+    const rows = Object.entries(categories).map(([category,label])=>{
+      const catalog = category==='text' ? modelCatalog : mediaCatalog.filter(model=>model.category===category);
+      const count = catalog.filter(model=>category==='text'?installed(cfg,model):mediaInstalled(cfg,model)).length;
+      return [label, count+'/'+catalog.length+' установлено'];
     });
-    const details = rows.map(({model,fit,state}) =>
-      (fit.recommended ? '🟢 ' : '🔴 ') + model.name + ' · ' + state + '\n' +
-      model.quant + ' · ' + formatMB(model.bytes) + ' · ' + fit.ram + ' МБ RAM\n' + model.description);
-    const progress = manager.progress;
-    const pending = progress ? 'Сейчас: ' + modelById(progress.id).name + ' — ' +
-      (progress.phase === 'downloading' ? Math.floor(progress.bytes/modelById(progress.id).bytes*100) + '%' : 'проверка') : '';
-    const hardwareText = 'Доступно RAM: ' + hardware.available_mb + ' МБ · CPU: ' + hardware.cores +
-      (hardware.memory_limit_mb ? ' · лимит движка: ' + hardware.memory_limit_mb + ' МБ' : '');
-    const legend = '🟢 Рекомендуется · 🔴 повышенная нагрузка (выбор разрешён). Оценки RAM ориентировочные.';
-    return panel(chat, { title:'Модели', icon:'bot',
-      body: paragraphs(hardwareText) + details.map(detail=>'<hr/>'+paragraphs(detail)).join('') +
-        (pending ? '<p><b>'+escapeHtml(pending)+'</b></p>' : '') + '<footer>'+escapeHtml(legend)+'</footer>',
-      text: [hardwareText, ...details, pending, legend].filter(Boolean).join('\n\n'),
-      markup: {inline_keyboard: [
-        ...rows.map(({model,fit,state})=>[button((fit.recommended ? '🟢 ' : '🔴 ') + model.name +
-          (state==='Активна'?' ✓':state==='Скачать'?' ↓':''), 'model:'+model.id, undefined, fit.recommended?'success':'danger')]),
-        [button('Обновить список','models','stats')], ...back.inline_keyboard,
-      ]},
-    });
+    const text='Выберите тип модели. Ничего не скачивается без подтверждения.';
+    return panel(chat,{title:'Каталог моделей',icon:'bot',
+      body:table(rows)+paragraphs(text),text:rows.map(([k,v])=>k+': '+v).join('\n')+'\n\n'+text,
+      markup:{inline_keyboard:[...Object.entries(categories).map(([id,label])=>[button(label,'models:'+id)]),...back.inline_keyboard]}});
   }
 
-  async function modelMenu(chat, model, options = {}) {
-    if (!installed(cfg, model)) return modelsMenu(chat);
-    const active = selected().id === model.id;
-    const rows = [
-      ['ID модели', model.id],
-      ['Статус', active ? 'Активна' : 'Установлена'],
-      ['Квантизация', model.quant],
-      ['Размер', formatMB(model.bytes)],
+  async function categoryMenu(chat,category) {
+    if (!Object.hasOwn(categories,category)) return modelsMenu(chat);
+    const hardware=await resources();
+    const isText=category==='text';
+    const catalog=isText?[...modelCatalog].sort((a,b)=>a.ram-b.ram):mediaCatalog.filter(model=>model.category===category);
+    const rows=catalog.map(model=>{
+      const onDisk=isText?installed(cfg,model):mediaInstalled(cfg,model);
+      const fit=isText?recommendation(model,hardware,cfg.context).recommended:mediaRecommendation(model,hardware);
+      const state=onDisk?(isText&&selected().id===model.id?'Активна':'Установлена'):'Не установлена';
+      return {model,fit,state,onDisk};
+    });
+    const descriptions=rows.map(({model,fit,state})=>
+      (fit?'🟢 ':'🔴 ')+model.name+' · '+state+'\n'+formatMB(model.bytes)+' · '+(model.quant||model.format)+'\n'+model.description);
+    const progress=activeDownload();
+    const running=progress?modelEntry(progress.id):null;
+    const pending=running?'Загрузка: '+running.name+' · '+Math.floor(progress.bytes/running.bytes*100)+'%':'';
+    const hardwareText='Доступно RAM: '+hardware.available_mb+' МБ · CPU: '+hardware.cores;
+    const legend='🟢 Рекомендуется · 🔴 повышенные требования. Цвет не запрещает скачивание.';
+    const note=isText?'':category==='voice'?'Можно скачать файлы голосов; движок Piper и голосовой API пока не подключены.':
+      'Файлы для отдельного видеодвижка. Для генерации требуется GPU; видеодвижок и API пока не подключены.';
+    const text=[hardwareText,...descriptions,pending,legend,note].filter(Boolean).join('\n\n');
+    return panel(chat,{title:categories[category],icon:'bot',
+      body:paragraphs(hardwareText)+descriptions.map(item=>'<hr/>'+paragraphs(item)).join('')+
+        (pending?paragraphs(pending):'')+'<footer>'+escapeHtml(legend)+'</footer>'+(note?paragraphs(note):''),text,
+      markup:{inline_keyboard:[
+        ...rows.map(({model,fit,state,onDisk})=>[button(model.name+(state==='Активна'?' ✓':onDisk?' · Установлена':' ↓'),
+          'model:'+model.id,undefined,fit?'success':'danger')]),
+        ...(progress?[[button('Обновить статус','models:'+category,'stats')]]:[]),...modelsBack.inline_keyboard]}});
+  }
+
+  async function modelMenu(chat,model,options={}) {
+    const category=model.category||'text';
+    const isText=category==='text';
+    const onDisk=isText?installed(cfg,model):mediaInstalled(cfg,model);
+    const active=isText&&onDisk&&selected().id===model.id;
+    const rows=[
+      [isText?'ID модели':'ID пакета',model.id],
+      ['Статус',active?'Активна':onDisk?'Установлена':'Не установлена'],
+      [isText?'Квантизация':'Формат',model.quant||model.format],
+      ['Размер',formatMB(model.bytes)],
+      ...(model.ram?[['Оценка RAM',model.ram+' МБ']]:[]),
     ];
-    const markup = {inline_keyboard: [
-      [{text:'Скопировать ID модели',copy_text:{text:model.id},style:'primary'}],
-      ...(active ? [] : [[button('Сделать активной','selectmodel:'+model.id,'success','success')]]),
-      [button('← Модели','models')], ...back.inline_keyboard,
-    ]};
-    const notice = options.notice || '';
-    return panel(chat, {title:model.name, icon:'bot', markup, editId:options.editId,
-      body:(notice ? paragraphs(notice) : '') + table(rows),
-      text:[notice,...rows.map(([key,value])=>key+': '+value)].filter(Boolean).join('\n')});
+    const note=[options.notice,model.description,model.note].filter(Boolean).join('\n\n');
+    const actions=[];
+    if (onDisk) {
+      actions.push([{text:isText?'Скопировать ID модели':'Скопировать ID пакета',copy_text:{text:model.id},style:'primary'}]);
+      if (isText&&!active) actions.push([button('Сделать активной','selectmodel:'+model.id,'success','success')]);
+    } else {
+      actions.push([button(isText?'Установить модель':'Скачать файлы · '+formatMB(model.bytes),'installmodel:'+model.id,'add','primary')]);
+    }
+    if (!isText) actions.push([{text:'Источник и условия использования',url:'https://huggingface.co/'+model.repo}]);
+    return panel(chat,{title:model.name,icon:'bot',editId:options.editId,
+      body:table(rows)+(note?paragraphs(note):''),
+      text:[...rows.map(([k,v])=>k+': '+v),note].filter(Boolean).join('\n'),
+      markup:{inline_keyboard:[...actions,...categoryBack(category).inline_keyboard]}});
   }
 
-  async function chooseModel(chat, model) {
-    if (manager.progress) return send(chat,'Уже выполняется загрузка или проверка. Статус можно посмотреть в разделе «Модели».',modelActions,'settings');
-    const wasInstalled = installed(cfg,model);
-    // select синхронно резервирует единственную фоновую операцию до первого await.
-    const task = manager.select(model, signal);
-    const outcome = task.then(()=>({ok:true}),()=>({ok:false}));
+  async function chooseModel(chat,model) {
+    const category=model.category||'text';
+    const isText=category==='text';
+    const nav=categoryBack(category);
+    if (activeDownload()) return send(chat,'Уже выполняется загрузка или проверка модели.',nav,'settings');
+    const wasInstalled=isText?installed(cfg,model):mediaInstalled(cfg,model);
+    if (!isText&&wasInstalled) return modelMenu(chat,model);
+    const task=isText?manager.select(model,signal):mediaManager.install(model,signal);
+    const outcome=task.then(()=>({ok:true}),error=>({ok:false,error}));
+    const title=wasInstalled?'Проверка модели':'Загрузка модели';
+    const text=model.name+' · '+formatMB(model.bytes)+'\nПроверяем размер и SHA-256. Активная текстовая модель остаётся доступна до завершения.';
     let message;
     try {
-      message = await panel(chat,{title:wasInstalled?'Проверка модели':'Загрузка модели',icon:'bot',
-        text:model.name+' · '+formatMB(model.bytes)+'\nПроверяем SHA-256. Прежняя модель остаётся доступной до завершения.',
-        body:paragraphs(model.name+' · '+formatMB(model.bytes)+'\nПроверяем SHA-256. Прежняя модель остаётся доступной до завершения.'),
-        markup:modelActions});
+      message=await panel(chat,{title,icon:'bot',text,body:paragraphs(text),markup:nav});
     } catch {}
     let progressEdit;
-    const progressTimer = setInterval(()=>{
-      const p=manager.progress;
-      if (progressEdit || !message?.message_id || p?.id!==model.id || p.phase!=='downloading') return;
+    const progressTimer=setInterval(()=>{
+      const p=activeDownload();
+      if (progressEdit||!message?.message_id||p?.id!==model.id||p.phase!=='downloading') return;
       const progressText=model.name+' · '+Math.floor(p.bytes/model.bytes*100)+'%\n'+formatMB(p.bytes)+' из '+formatMB(model.bytes);
-      // Обновление не блокирует обработку других команд.
-      progressEdit=panel(chat,{title:'Загрузка модели',icon:'bot',body:paragraphs(progressText),text:progressText,markup:modelActions,editId:message.message_id,editOnly:true}).catch(()=>{}).finally(()=>{progressEdit=undefined;});
+      progressEdit=panel(chat,{title:'Загрузка модели',icon:'bot',body:paragraphs(progressText),text:progressText,markup:nav,
+        editId:message.message_id,editOnly:true}).catch(()=>{}).finally(()=>{progressEdit=undefined;});
     },15000);
     progressTimer.unref();
     void outcome.then(async result=>{
       clearInterval(progressTimer);
       await progressEdit;
       if (signal.aborted) return;
-      if (result.ok) {
-        return modelMenu(chat, model, {editId:message?.message_id,
-          notice:'Модель выбрана. Движок загрузит её при следующем запросе.'});
-      }
-      const text='Не удалось проверить или скачать '+model.name+'. Прежний выбор сохранён. Проверьте место на диске и доступ к Hugging Face.';
-      await panel(chat,{title:'Не удалось сменить модель',icon:'error',
-        body:paragraphs(text),text,markup:modelActions,editId:message?.message_id});
+      if (result.ok) return modelMenu(chat,model,{editId:message?.message_id,notice:isText?
+        'Модель выбрана. Движок загрузит её при следующем запросе.':
+        'Файлы скачаны и проверены. Для генерации нужен отдельный движок.'});
+      const reason=result.error?.message==='На диске недостаточно места.'?'На диске недостаточно места.':'Не удалось скачать или проверить файлы. Проверьте место на диске и доступ к Hugging Face.';
+      await panel(chat,{title:'Ошибка установки',icon:'error',body:paragraphs(reason),text:reason,markup:nav,editId:message?.message_id});
     }).catch(()=>{});
   }
-  const keysBack={inline_keyboard:[[button('← API-ключи','keys')],...back.inline_keyboard]};
+
   async function keysMenu(chat, owner, page=0, notice='') {
     const keys=store.list(owner);
     const perPage=10;
@@ -211,6 +240,43 @@ export async function startBot({cfg,store,queue,signal}) {
       body:(notice?paragraphs(notice):'')+table(rows)+paragraphs(hint),
       text:[notice,...rows.map(([k,v])=>k+': '+v),hint].filter(Boolean).join('\n')});
   }
+  async function statusMenu(chat,notice='') {
+    const paused=store.paused();
+    const d=await resources();
+    const state={idle:'Выгружена',loading:'Загружается',ready:'В памяти',stopping:'Выгружается'}[d.status]||'Недоступен';
+    const rows=[['Версия',version],['Выбрана',selected().name],['В движке',modelById(d.model)?.name||'—'],['Движок',state],
+      ['Генерация',paused?'Приостановлена':'Включена'],['Очередь',queue.size+'/'+cfg.maxQueue],
+      ['Доступно RAM',d.available_mb+' МБ'],['API',cfg.publicUrl]];
+    const markup={inline_keyboard:[
+      [button('Тест модели','test','chat','primary')],
+      [button(paused?'Включить генерацию':'Приостановить генерацию',paused?'resume':'pause',paused?'success':'error',paused?'success':'danger')],
+      [button('Проверить обновление','update:check','settings'),button('Обновить состояние','status','stats')],
+      ...back.inline_keyboard,
+    ]};
+    return panel(chat,{title:'Состояние сервера',icon:'server',body:table(rows)+(notice?paragraphs(notice):''),
+      text:rows.map(([k,v])=>k+': '+v).join('\n')+(notice?'\n'+notice:''),markup});
+  }
+
+  async function updatesMenu(chat,notice='',known) {
+    const local=await updateState();
+    let latest=known;
+    if (!latest) {
+      try { latest=await checkUpdate(); }
+      catch(error) { notice=[notice,error.message].filter(Boolean).join('\n'); }
+    }
+    const result={running:'Выполняется',installed:'Установлено успешно','up-to-date':'Обновлений не было',failed:'Обновление завершилось ошибкой'};
+    const rows=[['Установлена',version],['В GitHub',latest?.latest||'Не удалось проверить'],
+      ['Состояние',local.running?'Выполняется':local.requested?'Ожидает запуска':latest?.available?'Доступна новая версия':latest?'Актуальная версия':'Неизвестно'],
+      ['Последний результат',local.state?.state==='running'&&!local.running?'Не завершилось':result[local.state?.state]||'—']];
+    const hint=local.enabled?'':'Для установки через бота один раз выполните на сервере: sudo bash scripts/enable-bot-updates.sh';
+    const markup={inline_keyboard:[
+      ...(latest?.available&&local.enabled&&!local.running&&!local.requested?[[button('Установить '+latest.latest,'update:install','add','primary')]]:[]),
+      [button('Проверить снова','update:check','stats')],...statusBack.inline_keyboard,
+    ]};
+    const extra=[notice,hint].filter(Boolean).join('\n\n');
+    return panel(chat,{title:'Обновление проекта',icon:'settings',body:table(rows)+(extra?paragraphs(extra):''),
+      text:rows.map(([k,v])=>k+': '+v).join('\n')+(extra?'\n\n'+extra:''),markup});
+  }
   async function handle(update) {
     const cb = update.callback_query;
     const msg = cb?.message || update.message;
@@ -225,16 +291,27 @@ export async function startBot({cfg,store,queue,signal}) {
     const value = cb?.data || msg.text || '';
     const session = sessions.get(id);
     if (cb || value.startsWith('/')) sessions.delete(id);
+    if (value==='/cancel'&&session) {
+      if (session.type==='key') return keysMenu(chat,id);
+      if (session.type==='limit'||session.type==='restore') return keyMenu(chat,id,session.key);
+      if (session.type==='test') return statusMenu(chat);
+    }
     if (['/start','/menu','menu','/cancel'].includes(value)) return mainMenu(chat);
-    if (value === 'models' || value === '/models') return modelsMenu(chat);
+    if (value==='models'||value==='/models') return modelsMenu(chat);
+    if (value.startsWith('models:')) return categoryMenu(chat,value.slice(7));
     if (value.startsWith('model:')) {
-      const model = modelById(value.slice(6));
+      const model=modelEntry(value.slice(6));
+      return model?modelMenu(chat,model):modelsMenu(chat);
+    }
+    if (value.startsWith('installmodel:')) {
+      const model=modelEntry(value.slice('installmodel:'.length));
       if (!model) return modelsMenu(chat);
-      return installed(cfg, model) ? modelMenu(chat, model) : chooseModel(chat, model);
+      if (model.category?mediaInstalled(cfg,model):installed(cfg,model)) return modelMenu(chat,model);
+      return chooseModel(chat,model);
     }
     if (value.startsWith('selectmodel:')) {
       const model = modelById(value.slice('selectmodel:'.length));
-      if (!model || !installed(cfg, model)) return modelsMenu(chat);
+      if (!model || !installed(cfg, model)) return categoryMenu(chat,'text');
       return selected().id === model.id ? modelMenu(chat, model) : chooseModel(chat, model);
     }
     if (value === 'keys' || value === '/keys' || /^keys:[0-9]+$/.test(value)) {
@@ -250,7 +327,7 @@ export async function startBot({cfg,store,queue,signal}) {
       const keyId=Number(value.split(':')[1]);
       const key=store.get(keyId,id);
       if (!key?.active) return send(chat,'Ключ не найден или уже отозван.',keysBack,'error');
-      const keyBack={inline_keyboard:[[button('← Ключ','key:'+keyId)],...keysBack.inline_keyboard]};
+      const keyBack=navigate('Ключ','key:'+keyId);
       if (value.startsWith('keyrevoke:')) return send(chat,'Отозвать ключ «'+key.label+'»? Запросы с этим ключом перестанут работать.',{
         inline_keyboard:[[button('Подтвердить отзыв','keyconfirm:'+keyId,'error','danger')],...keyBack.inline_keyboard]
       },'key');
@@ -275,7 +352,7 @@ export async function startBot({cfg,store,queue,signal}) {
         text:rows.map(([k,v])=>k+': '+v).join('\n')+(notice?'\n\n'+notice:''),markup:menu});
     }
     if (value.startsWith('doc:') && Object.hasOwn(documentationSections, value.slice(4))) {
-      const markup={inline_keyboard:[[button('← Документация','docs','docs')],...back.inline_keyboard]};
+      const markup=navigate('Документация','docs');
       return panel(chat,await documentationPanel(value.slice(4),cfg.publicUrl,markup));
     }
     if (value==='stats') {
@@ -285,39 +362,41 @@ export async function startBot({cfg,store,queue,signal}) {
       }).join('\n\n');
       return panel(chat,{title:'Статистика за сегодня (UTC)',icon:'stats',body:paragraphs(text||'Нет ключей'),text:text||'Нет ключей',markup:back});
     }
-    if (value==='status' || value==='settings' || value==='pause' || value==='resume') {
-      if (value==='pause' || value==='resume') store.pause(value==='pause');
-      const paused=store.paused();
-      const d=await resources();
-      const state={idle:'Выгружена',loading:'Загружается',ready:'В памяти',stopping:'Выгружается'}[d.status]||'Недоступен';
-      const rows=[['Выбрана',selected().name],['В движке',modelById(d.model)?.name||'—'],['Движок',state],
-        ['Генерация',paused?'Приостановлена':'Включена'],['Очередь',queue.size+'/'+cfg.maxQueue],
-        ['Доступно RAM',d.available_mb+' МБ'],['API',cfg.publicUrl]];
-      const markup={inline_keyboard:[
-        [button(paused?'Включить генерацию':'Приостановить генерацию',paused?'resume':'pause',paused?'success':'error',paused?'success':'danger')],
-        [button('Обновить состояние','status','stats')],...back.inline_keyboard,
-      ]};
+    if (value==='status'||value==='settings'||value==='pause'||value==='resume') {
+      if (value==='pause'||value==='resume') store.pause(value==='pause');
       const notice=value==='pause'?'Новые запросы приостановлены; активный запрос завершится.':value==='resume'?'Генерация включена.':'';
-      return panel(chat,{title:'Состояние сервера',icon:'server',
-        body:table(rows)+(notice?paragraphs(notice):''),text:rows.map(([k,v])=>k+': '+v).join('\n')+(notice?'\n\n'+notice:''),markup});
+      return statusMenu(chat,notice);
+    }
+    if (value==='update:check') {
+      return updatesMenu(chat);
+    }
+    if (value==='update:install') {
+      try {
+        const latest=await checkUpdate();
+        if (!latest.available) return updatesMenu(chat,'Обновлений нет.',latest);
+        await requestUpdate();
+        return send(chat,'Обновление запрошено. Сервис проверит код и перезапустит приложение. После перезапуска откройте «Состояние → Проверить обновление».',statusBack,'success');
+      } catch(error) {
+        return send(chat,error.message,statusBack,'error');
+      }
     }
     if (value==='test') {
       sessions.set(id,{type:'test',expires:Date.now()+300000});
       const text='Модель: '+selected().name+'\nОтправьте текст или вопрос. /cancel — отменить.';
-      return panel(chat,{title:'Тест модели',icon:'chat',body:paragraphs(text),text,markup:back});
+      return panel(chat,{title:'Тест модели',icon:'chat',body:paragraphs(text),text,markup:statusBack});
     }
     if (!cb && session && session.expires>Date.now() && msg.text) {
       sessions.delete(id);
       if(session.type==='key'){
         const label=value.trim();
-        if(!label||label.length>60)return send(chat,'Некорректное название.',back,'error');
+        if(!label||label.length>60)return send(chat,'Некорректное название.',keysBack,'error');
         if(store.activeCount(id)>=100)return send(chat,'Достигнут лимит ключей.',keysBack,'error');
         const key=store.create(label,id,cfg.dailyLimit);
         return keyMenu(chat,id,key.id,'Ключ создан.');
       }
       if(session.type==='limit'){
         const daily=Number(value);
-        if(!Number.isInteger(daily)||daily<1||daily>100000)return send(chat,'Некорректный лимит.',back,'error');
+        if(!Number.isInteger(daily)||daily<1||daily>100000)return send(chat,'Некорректный лимит.',navigate('Ключ','key:'+session.key),'error');
         const updated = store.limit(session.key, id, daily);
         return keyMenu(chat,id,session.key,updated?'Лимит изменён.':'Ключ не найден.');
       }
@@ -328,7 +407,7 @@ export async function startBot({cfg,store,queue,signal}) {
         return keyMenu(chat,id,session.key,restored?'Ключ привязан.':'Не удалось привязать: ключ не совпадает.');
       }
       if(session.type==='test'){
-        if(testing.has(id)||store.paused())return send(chat,'Генерация занята или выключена.',back,'error');
+        if(testing.has(id)||store.paused())return send(chat,'Генерация занята или выключена.',statusBack,'error');
         try{
           const model=selected();
           const payload=validate({model:model.id,messages:botMessages(value)},cfg);

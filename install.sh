@@ -183,6 +183,9 @@ systemctl enable --now cyxapuk-ai-engine cyxapuk-ai
 curl --retry 8 --retry-connrefused --retry-delay 1 -fsS "http://127.0.0.1:$api_port/health"
 echo
 if [[ -d .git ]] && [[ "$(git branch --show-current)" = main ]] && [[ "$(git remote get-url origin 2>/dev/null || true)" =~ ^https://github.com/romanich237/local-ii(\.git)?$ ]]; then
+  if ! bash scripts/enable-bot-updates.sh; then
+    echo "Обновление через бота не включено. После проверки прав запустите sudo bash scripts/enable-bot-updates.sh."
+  fi
   read -rp 'Включить автообновление из origin/main каждые 5 минут? [Y/n]: ' autoupdate
   if [[ "${autoupdate,,}" != n ]]; then systemctl enable --now cyxapuk-ai-update.timer; fi
 else

@@ -22,6 +22,18 @@ export const modelCatalog = Object.freeze([
     source: 'https://huggingface.co/bartowski/Qwen2.5-0.5B-Instruct-GGUF/resolve/d71b21e09fe053c278d73092a855b8a99684693a/Qwen2.5-0.5B-Instruct-Q3_K_M.gguf',
     license: 'Apache-2.0', owner: 'Qwen', ram: 720, cores: 2,
     description: 'Многоязычная, более требовательная к ресурсам', systemRole: true }),
+  Object.freeze({ id: 'qwen2.5-1.5b', name: 'Qwen2.5 1.5B Instruct', quant: 'Q4_K_M',
+    file: 'Qwen2.5-1.5B-Instruct-Q4_K_M.gguf', bytes: 986048768,
+    sha256: '1adf0b11065d8ad2e8123ea110d1ec956dab4ab038eab665614adba04b6c3370',
+    source: 'https://huggingface.co/bartowski/Qwen2.5-1.5B-Instruct-GGUF/resolve/9eadc66189c7641e1ddd226b8267a9119b2ce2d4/Qwen2.5-1.5B-Instruct-Q4_K_M.gguf',
+    license: 'Apache-2.0', owner: 'Qwen', ram: 1500, cores: 2,
+    description: 'Многоязычная модель для более качественной обработки текста', systemRole: true }),
+  Object.freeze({ id: 'tinyllama-1.1b', name: 'TinyLlama 1.1B Chat', quant: 'Q4_K_M',
+    file: 'tinyllama-1.1b-chat-v1.0.Q4_K_M.gguf', bytes: 668788096,
+    sha256: '9fecc3b3cd76bba89d504f29b616eedf7da85b96540e490ca5824d3f7d2776a0',
+    source: 'https://huggingface.co/TheBloke/TinyLlama-1.1B-Chat-v1.0-GGUF/resolve/52e7645ba7c309695bec7ac98f4f005b139cf465/tinyllama-1.1b-chat-v1.0.Q4_K_M.gguf',
+    license: 'Apache-2.0', owner: 'TinyLlama', ram: 1100, cores: 2,
+    description: 'Диалоговая модель, преимущественно английский язык', systemRole: true }),
 ]);
 export const defaultModel = modelCatalog[0];
 export const modelById = id => modelCatalog.find(model => model.id === id);

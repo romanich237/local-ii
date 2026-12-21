@@ -1,0 +1,9 @@
+[Unit]
+Description=Cyxapuk AI update request from Telegram
+
+[Path]
+PathExists=/var/lib/cyxapuk-ai-update/requests/pending
+Unit=cyxapuk-ai-update.service
+
+[Install]
+WantedBy=multi-user.target
