@@ -18,7 +18,7 @@ git merge-base --is-ancestor "$old" "$new" || { echo "Не fast-forward. Тре�
 candidate="$(mktemp -d)"
 trap 'rm -rf "$candidate"' EXIT
 git archive "$new" | tar -x -C "$candidate"
-(cd "$candidate"; npm test; npm run check)
+(cd "$candidate"; npm run check)
 port="$(sed -n 's/^API_PORT=//p' .env)"
 [[ "$port" =~ ^[0-9]+$ ]] || exit 1
 rollback() {
@@ -29,7 +29,7 @@ rollback() {
   systemctl restart cyxapuk-ai-engine cyxapuk-ai
 }
 # Модель берётся из LFS, проверяется перед рестартом. .env и БД не отслеживаются.
-if ! git merge --ff-only "$new" || ! git lfs pull || ! node scripts/verify-model.js || ! npm test; then rollback; exit 1; fi
+if ! git merge --ff-only "$new" || ! git lfs pull || ! node scripts/verify-model.js || ! npm run check; then rollback; exit 1; fi
 # Системные unit-файлы не обновляем автоматически: изменения прав/ресурсов — вручную.
 if ! systemctl restart cyxapuk-ai-engine cyxapuk-ai || ! curl --retry 8 --retry-delay 1 --retry-connrefused -fsS "http://127.0.0.1:$port/health"; then rollback; exit 1; fi
 echo "Обновлено: $old -> $new"

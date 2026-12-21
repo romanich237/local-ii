@@ -6,7 +6,7 @@
 
 Генерация текста · Конспектирование · Вопросы и ответы · API для ваших проектов
 
-[![Версия](https://img.shields.io/badge/версия-0.1.1-2563eb?style=flat-square)](package.json)
+[![Версия](https://img.shields.io/badge/версия-0.1.2-2563eb?style=flat-square)](package.json)
 [![Node.js](https://img.shields.io/badge/Node.js-24-339933?style=flat-square&logo=nodedotjs&logoColor=white)](https://nodejs.org/)
 [![Gemma](https://img.shields.io/badge/Gemma%203-270M-4285F4?style=flat-square)](models/manifest.json)
 [![Проверки](https://github.com/romanich237/local-ii/actions/workflows/check.yml/badge.svg)](https://github.com/romanich237/local-ii/actions/workflows/check.yml)
@@ -33,7 +33,7 @@
 | Telegram | Управление ключами, лимитами и моделью, проверка промптов, получение документации |
 | Хранение | SQLite для ключей и счётчиков; тексты запросов не записываются в базу |
 | Установка | Выбор свободных портов, Nginx и HTTPS через Let's Encrypt |
-| Обновления | Автоматическая проверка GitHub, тесты и откат при сбое |
+| Обновления | Автоматическая проверка GitHub, синтаксис и откат при сбое |
 
 ## Характеристики
 
@@ -182,7 +182,7 @@ curl -X POST 'https://ai.example.com/v1/chat/completions' \
 
 ### Автообновление
 
-При включении установщиком systemd timer проверяет ветку `main` каждые 5 минут с небольшой случайной задержкой. Обновление выполняется только fast-forward, без перезаписи отслеживаемых локальных изменений. Проверяются синтаксис, тесты, SHA-256 модели и доступность API; при сбое выполняется откат к предыдущему коммиту.
+При включении установщиком systemd timer проверяет ветку `main` каждые 5 минут с небольшой случайной задержкой. Обновление выполняется только fast-forward, без перезаписи отслеживаемых локальных изменений. Проверяются синтаксис, SHA-256 модели и доступность API; при сбое выполняется откат к предыдущему коммиту.
 
 ```bash
 sudo systemctl status cyxapuk-ai-update.timer
@@ -235,7 +235,6 @@ local-ii/
 ├── docs/            документация API и примеры
 ├── models/          веса GGUF, манифест, условия использования
 ├── scripts/         установка движка и служебные команды
-├── tests/           проверки API и документации
 ├── install.sh       интерактивная установка
 └── update.sh        проверенное обновление
 ```
@@ -245,7 +244,6 @@ local-ii/
 Для локальной проверки нужен Node.js 24. У бэкенда нет сторонних npm-зависимостей.
 
 ```bash
-npm test
 npm run check
 node scripts/verify-model.js
 ```

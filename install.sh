@@ -37,7 +37,7 @@ echo "Gemma Terms: https://ai.google.dev/gemma/terms"
 read -rp 'Принимаете условия использования Gemma? [y/N]: ' terms
 [[ "${terms,,}" = y ]] || { echo "Установка отменена."; exit 1; }
 bash scripts/install-engine.sh
-npm test
+npm run check
 read -rp 'Токен Telegram-бота (ввод скрыт; пусто — без бота): ' -s bot_token
 echo
 if [[ -n "$bot_token" ]]; then

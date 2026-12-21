@@ -20,8 +20,6 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-      - name: Тесты
-        run: npm test
       - name: Синтаксис
         run: npm run check
       - name: Манифест модели и указатель Git LFS

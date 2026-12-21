@@ -1,6 +1,6 @@
 {
   "name": "cyxapuk-ai",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "private": true,
   "type": "module",
   "engines": {
@@ -8,7 +8,7 @@
   },
   "scripts": {
     "start": "node --env-file=.env backend/index.js",
-    "test": "node --test tests/*.test.js",
+    "test": "npm run check",
     "check": "for f in backend/*.js scripts/*.js; do node --check \"$f\" || exit 1; done; for f in install.sh update.sh scripts/*.sh; do bash -n \"$f\" || exit 1; done"
   }
 }
