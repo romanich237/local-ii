@@ -2,7 +2,8 @@ import http from 'node:http';
 import { randomUUID } from 'node:crypto';
 import { bearer, body, failure, json, HttpError } from './http.js';
 import { generate, validate } from './generation.js';
-import { manifest, version } from './config.js';
+import { version } from './config.js';
+import { activeModel, modelCatalog, installed } from './models.js';
 export function createApi({cfg, store, queue, infer=generate}) {
   const jobs = new Map();
   const ttl = 10 * 60 * 1000;
@@ -16,9 +17,9 @@ export function createApi({cfg, store, queue, infer=generate}) {
     res.on('close', () => { if (!res.writableEnded) controller.abort(); });
     try {
       const route = new URL(req.url,'http://localhost').pathname;
-      if (req.method === 'GET' && route === '/health') return json(res,200,{status:'ok',version,model:manifest.id});
+      if (req.method === 'GET' && route === '/health') return json(res,200,{status:'ok',version,model:activeModel(cfg,store).id});
       const key = store.authenticate(bearer(req));
-      if (req.method === 'GET' && route === '/v1/models') return json(res,200,{object:'list',data:[{id:manifest.id,object:'model',owned_by:'google'}]});
+      if (req.method === 'GET' && route === '/v1/models') return json(res,200,{object:'list',data:[{id:'local-ai',object:'model',owned_by:'local',active_model:activeModel(cfg,store).id}, ...modelCatalog.filter(model=>installed(cfg,model)).map(model=>({id:model.id,object:'model',owned_by:model.owner}))]});
       if (req.method === 'GET' && route === '/v1/usage') return json(res,200,{...store.usage(key.id),daily_limit:key.daily,period:'UTC'});
       if (req.method === 'GET' && /^\/v1\/jobs\/[a-f0-9-]+$/.test(route)) {
         purge();
@@ -31,7 +32,9 @@ export function createApi({cfg, store, queue, infer=generate}) {
       const asyncJob = route === '/v1/jobs';
       if (req.method !== 'POST' || (!asyncJob && route !== '/v1/chat/completions')) throw new HttpError(404,'Метод не найден');
       if (store.paused()) throw new HttpError(503,'Генерация временно отключена','paused');
-      const payload = validate(await body(req),cfg);
+      const input = await body(req);
+      if (input?.model === 'local-ai') input.model = activeModel(cfg,store).id;
+      const payload = validate(input,cfg);
       queue.assertSpace();
       purge();
       if (asyncJob && jobs.size >= 100) throw new HttpError(429,'Слишком много сохранённых задач','jobs_full');

@@ -67,5 +67,7 @@ export class Store {
   }
   paused() { return this.db.prepare("SELECT value FROM settings WHERE name='paused'").get()?.value === '1'; }
   pause(value) { this.db.prepare("INSERT INTO settings(name,value) VALUES('paused',?) ON CONFLICT(name) DO UPDATE SET value=excluded.value").run(value ? '1' : '0'); }
+  activeModelId() { return this.db.prepare("SELECT value FROM settings WHERE name='active_model'").get()?.value; }
+  setActiveModelId(id) { this.db.prepare("INSERT INTO settings(name,value) VALUES('active_model',?) ON CONFLICT(name) DO UPDATE SET value=excluded.value").run(id); }
   close() { this.db.close(); }
 }

@@ -1,10 +1,11 @@
 import { HttpError } from './http.js';
-import { manifest } from './config.js';
+import { modelById, installed } from './models.js';
 export function validate(input, cfg) {
   if (!input || typeof input !== 'object' || Array.isArray(input)) throw new HttpError(400, 'Требуется объект JSON');
   const allowed = new Set(['model', 'messages', 'max_tokens', 'temperature', 'stream']);
   for (const key of Object.keys(input)) if (!allowed.has(key)) throw new HttpError(400, 'Параметр не поддерживается: ' + key);
-  if (input.model !== manifest.id) throw new HttpError(400, 'Доступна модель ' + manifest.id);
+  const model = modelById(input.model);
+  if (!model || !installed(cfg, model)) throw new HttpError(400, 'Модель не установлена. Выберите доступную через /v1/models', 'model_not_found');
   if (input.stream !== undefined && input.stream !== false) throw new HttpError(400, 'Потоковая выдача пока не поддерживается');
   if (!Array.isArray(input.messages) || input.messages.length < 1 || input.messages.length > 20) throw new HttpError(400, 'Укажите от 1 до 20 сообщений');
   let chars = 0;
@@ -24,12 +25,13 @@ export function validate(input, cfg) {
   }
   if (chars > 12000 || !messages.length || messages.at(-1).role !== 'user') throw new HttpError(400, 'Слишком длинный текст или последнее сообщение не user');
   // Gemma не имеет отдельной роли system: встраиваем инструкцию в первое user.
-  if (system) messages[0].content = 'Инструкция:\n' + system + '\n\nЗапрос:\n' + messages[0].content;
+  if (system && model.systemRole) messages.unshift({ role: 'system', content: system });
+  else if (system) messages[0].content = 'Инструкция:\n' + system + '\n\nЗапрос:\n' + messages[0].content;
   const max_tokens = input.max_tokens ?? Math.min(128, cfg.maxTokens);
   const temperature = input.temperature ?? 0.2;
   if (!Number.isSafeInteger(max_tokens) || max_tokens < 1 || max_tokens > cfg.maxTokens || max_tokens >= cfg.context) throw new HttpError(400, 'Некорректный max_tokens');
   if (typeof temperature !== 'number' || !Number.isFinite(temperature) || temperature < 0 || temperature > 2) throw new HttpError(400, 'Некорректная temperature');
-  return { model:manifest.id, messages, max_tokens, temperature, stream:false };
+  return { model:model.id, messages, max_tokens, temperature, stream:false };
 }
 export async function generate(payload, cfg, signal) {
   const timeout = AbortSignal.timeout(cfg.timeout + 15000);

@@ -14,8 +14,8 @@ export const emoji = Object.freeze({
   error: { fallback: '❌', id: '5778527486270770928' },
 });
 
-export function button(text, callbackData, icon) {
-  return { text, callback_data: callbackData, icon };
+export function button(text, callbackData, icon, style) {
+  return { text, callback_data: callbackData, icon, ...(style ? { style } : {}) };
 }
 
 export function buildKeyboard(markup, premium) {

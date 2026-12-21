@@ -8,7 +8,7 @@ Base URL: https://ai.example.com/v1
 Авторизация: Authorization: Bearer ВАШ_API_КЛЮЧ
 Content-Type: application/json
 
-GET /v1/models — список моделей.
+GET /v1/models — список установленных моделей и псевдоним local-ai, который использует активную модель в боте. Явный ID, например gemma-3-270m, фиксирует модель в запросе.
 POST /v1/chat/completions — синхронная генерация.
 POST /v1/jobs — фоновая генерация, ответ 202 с id.
 GET /v1/jobs/{id} — статус: queued, running, completed, failed.
@@ -17,7 +17,7 @@ GET /health — доступность самого API, не готовност
 
 Тело генерации:
 {
-  "model": "gemma-3-270m",
+  "model": "local-ai",
   "messages": [{"role":"user","content":"Кратко перескажи письмо..."}],
   "max_tokens": 128,
   "temperature": 0.2,
@@ -40,7 +40,7 @@ cURL
 curl --max-time 600 -fsS https://ai.example.com/v1/chat/completions \
   -H "Authorization: Bearer $AI_API_KEY" \
   -H 'Content-Type: application/json' \
-  -d '{"model":"gemma-3-270m","messages":[{"role":"user","content":"Кратко перескажи текст: ..."}],"max_tokens":128}'
+  -d '{"model":"local-ai","messages":[{"role":"user","content":"Кратко перескажи текст: ..."}],"max_tokens":128}'
 ```
 
 ## Node.js
@@ -55,7 +55,7 @@ const response = await fetch('https://ai.example.com/v1/chat/completions', {
   },
   signal: AbortSignal.timeout(600000),
   body: JSON.stringify({
-    model: 'gemma-3-270m',
+    model: 'local-ai',
     messages: [{role:'user',content:'Составь три вопроса по тексту: ...'}],
     max_tokens: 128
   })
@@ -73,7 +73,7 @@ import os, requests
 r = requests.post(
     "https://ai.example.com/v1/chat/completions",
     headers={"Authorization": "Bearer " + os.environ["AI_API_KEY"]},
-    json={"model": "gemma-3-270m", "messages": [{"role": "user", "content": "Перескажи письмо: ..."}], "max_tokens": 128},
+    json={"model": "local-ai", "messages": [{"role": "user", "content": "Перескажи письмо: ..."}], "max_tokens": 128},
     timeout=600
 )
 r.raise_for_status()
@@ -94,7 +94,7 @@ curl_setopt_array($ch, [
         'Content-Type: application/json'
     ],
     CURLOPT_POSTFIELDS => json_encode([
-        'model' => 'gemma-3-270m',
+        'model' => 'local-ai',
         'messages' => [['role'=>'user','content'=>'Перескажи письмо: ...']],
         'max_tokens' => 128
     ])
