@@ -3,7 +3,7 @@ import { version } from './config.js';
 import { availableParallelism, freemem } from 'node:os';
 import { performance } from 'node:perf_hooks';
 import { activeModel, modelCatalog, modelById, installed, recommendation, ModelManager } from './models.js';
-import { createPanelSender, escapeHtml, paragraphs, table } from './rich.js';
+import { createPanelSender, escapeHtml, paragraphs, table, details } from './rich.js';
 import { generate, validate } from './generation.js';
 import { HttpError } from './http.js';
 import { botMessages, completionText } from './completion.js';
@@ -45,8 +45,8 @@ export function answerPanel(model, result, duration, waiting) {
   if (result.choices?.[0]?.finish_reason === 'length') rows.push(['Завершение', 'Достигнут лимит ответа']);
   return {
     title: answer ? 'Ответ модели' : 'Ошибка генерации', icon: answer ? 'bot' : 'error', markup: answerActions,
-    body: paragraphs(answer || emptyMessage) + '<hr/><h2>Статистика генерации</h2>' + table(rows),
-    text: (answer || emptyMessage) + '\n\n' + rows.map(([key, value]) => key + ': ' + value).join('\n'),
+    body: paragraphs(answer || emptyMessage) + details('Статистика генерации', table(rows)),
+    text: (answer || emptyMessage) + '\n\nСтатистика генерации\n' + rows.map(([key, value]) => key + ': ' + value).join('\n'),
   };
 }
 
@@ -153,6 +153,41 @@ export async function startBot({cfg,store,queue,signal}) {
         body:paragraphs(text),text,markup:modelActions,editId:message?.message_id});
     }).catch(()=>{});
   }
+  const keysBack={inline_keyboard:[[button('← API-ключи','keys')],...back.inline_keyboard]};
+  async function keysMenu(chat, owner, page=0, notice='') {
+    const keys=store.list(owner);
+    const perPage=10;
+    page=Math.max(0,Math.min(page,Math.ceil(keys.length/perPage)-1));
+    const visible=keys.slice(page*perPage,(page+1)*perPage);
+    const text=[notice,'Активных ключей: '+keys.length,keys.length?'Выберите нужный ключ.':'Создайте первый ключ.'].filter(Boolean).join('\n');
+    const navigation=[];
+    if (page>0) navigation.push(button('←','keys:'+(page-1)));
+    if ((page+1)*perPage<keys.length) navigation.push(button('→','keys:'+(page+1)));
+    return panel(chat,{title:'API-ключи',icon:'key',text,body:paragraphs(text),markup:{inline_keyboard:[
+      [button('Создать ключ','newkey','add','primary')],
+      ...visible.map(key=>[button(key.label+' · #'+key.id,'key:'+key.id,'key')]),
+      ...(navigation.length?[navigation]:[]),...back.inline_keyboard
+    ]}});
+  }
+  async function keyMenu(chat, owner, keyId, notice='') {
+    const key=store.get(keyId,owner);
+    if (!key?.active) return send(chat,'Ключ не найден или уже отозван.',keysBack,'error');
+    const usage=store.usage(keyId);
+    const token=store.secret(keyId,owner);
+    const rows=[['Проект',key.label],['Ключ',key.prefix+'…'],['Лимит в сутки',String(key.daily)],
+      ['Запросы сегодня (UTC)',usage.requests+'/'+key.daily]];
+    const hint=token?'Не передавайте ключ посторонним.':'Полный ключ не сохранён. Можно привязать ранее сохранённый оригинал или создать новый ключ.';
+    const markup={inline_keyboard:[
+      token?[{text:'Скопировать API-ключ',copy_text:{text:token},style:'primary'}]:
+        [button('Привязать сохранённый ключ','keyrestore:'+keyId,'key')],
+      [button('Изменить лимит','keylimit:'+keyId,'settings')],
+      [button('Отозвать ключ','keyrevoke:'+keyId,'error','danger')],
+      ...keysBack.inline_keyboard
+    ]};
+    return panel(chat,{title:'Ключ #'+key.id,icon:'key',markup,
+      body:(notice?paragraphs(notice):'')+table(rows)+paragraphs(hint),
+      text:[notice,...rows.map(([k,v])=>k+': '+v),hint].filter(Boolean).join('\n')});
+  }
   async function handle(update) {
     const cb = update.callback_query;
     const msg = cb?.message || update.message;
@@ -173,32 +208,30 @@ export async function startBot({cfg,store,queue,signal}) {
       const model = modelById(value.slice(6));
       return model ? chooseModel(chat, model) : modelsMenu(chat);
     }
-    if (value === 'keys' || value === '/keys') {
-      const keys = store.list(id);
-      const active = keys.filter(k=>k.active);
-      const text = active.length ? active.map(k=>'#'+k.id+' '+k.label+' — '+k.prefix+'…\nЛимит: '+k.daily+' в сутки').join('\n\n') : 'Нет активных ключей.';
-      return send(chat,text,{inline_keyboard:[
-        [button('Создать ключ','newkey','add')],
-        ...active.slice(0,12).map(k=>[button('Отозвать #'+k.id,'revoke:'+k.id,'error'),button('Лимит #'+k.id,'limit:'+k.id,'settings')]),
-        ...back.inline_keyboard
-      ]},'key');
+    if (value === 'keys' || value === '/keys' || /^keys:[0-9]+$/.test(value)) {
+      return keysMenu(chat,id,Number(value.split(':')[1]) || 0);
     }
+    if (/^key:[0-9]+$/.test(value)) return keyMenu(chat,id,Number(value.split(':')[1]));
     if (value==='newkey') {
-      if (store.list(id).filter(k=>k.active).length>=100) return send(chat,'Достигнут лимит ключей.',back,'error');
+      if (store.activeCount(id)>=100) return send(chat,'Достигнут лимит ключей.',keysBack,'error');
       sessions.set(id,{type:'key',expires:Date.now()+300000});
-      return send(chat,'Введите название проекта (до 60 символов).',back,'add');
+      return send(chat,'Введите название проекта (до 60 символов).',keysBack,'add');
     }
-    if (/^revoke:\d+$/.test(value)) {
+    if (/^key(revoke|confirm|limit|restore):[0-9]+$/.test(value)) {
       const keyId=Number(value.split(':')[1]);
-      return send(chat,'Отозвать ключ #'+keyId+'? Запросы с этим ключом перестанут работать.',{inline_keyboard:[[button('Подтвердить отзыв','confirm:'+keyId,'error')],...back.inline_keyboard]},'key');
-    }
-    if (/^confirm:\d+$/.test(value)) {
-      const revoked = store.revoke(Number(value.split(':')[1]), id);
-      return send(chat, revoked ? 'Ключ отозван.' : 'Ключ не найден.', back, revoked ? 'success' : 'error');
-    }
-    if (/^limit:\d+$/.test(value)) {
-      sessions.set(id,{type:'limit',key:Number(value.split(':')[1]),expires:Date.now()+300000});
-      return send(chat,'Введите новый суточный лимит (1–100000).',undefined,'settings');
+      const key=store.get(keyId,id);
+      if (!key?.active) return send(chat,'Ключ не найден или уже отозван.',keysBack,'error');
+      const keyBack={inline_keyboard:[[button('← Ключ','key:'+keyId)],...keysBack.inline_keyboard]};
+      if (value.startsWith('keyrevoke:')) return send(chat,'Отозвать ключ «'+key.label+'»? Запросы с этим ключом перестанут работать.',{
+        inline_keyboard:[[button('Подтвердить отзыв','keyconfirm:'+keyId,'error','danger')],...keyBack.inline_keyboard]
+      },'key');
+      if (value.startsWith('keyconfirm:')) {
+        const revoked=store.revoke(keyId,id);
+        return keysMenu(chat,id,0,revoked?'Ключ отозван.':'Ключ не найден.');
+      }
+      const restore=value.startsWith('keyrestore:');
+      sessions.set(id,{type:restore?'restore':'limit',key:keyId,expires:Date.now()+300000});
+      return send(chat,restore?'Отправьте ранее сохранённый API-ключ этой записи.':'Введите новый суточный лимит (1–100000).',keyBack,'settings');
     }
     if (value==='docs' || value==='/docs' || (value.startsWith('doc:') && !Object.hasOwn(documentationSections,value.slice(4)))) {
       const rows=[['Base URL',cfg.publicUrl+'/v1'],['Авторизация','Bearer API-ключ'],['Модель API','local-ai'],['Активна',selected().name]];
@@ -249,14 +282,21 @@ export async function startBot({cfg,store,queue,signal}) {
       if(session.type==='key'){
         const label=value.trim();
         if(!label||label.length>60)return send(chat,'Некорректное название.',back,'error');
+        if(store.activeCount(id)>=100)return send(chat,'Достигнут лимит ключей.',keysBack,'error');
         const key=store.create(label,id,cfg.dailyLimit);
-        return send(chat,'Ключ #'+key.id+'\n\n'+key.token+'\n\nСохраните его сейчас: повторно посмотреть ключ нельзя. Не пересылайте сообщение.',back,'key');
+        return keyMenu(chat,id,key.id,'Ключ создан.');
       }
       if(session.type==='limit'){
         const daily=Number(value);
         if(!Number.isInteger(daily)||daily<1||daily>100000)return send(chat,'Некорректный лимит.',back,'error');
         const updated = store.limit(session.key, id, daily);
-        return send(chat, updated ? 'Лимит изменён.' : 'Ключ не найден.', back, updated ? 'success' : 'error');
+        return keyMenu(chat,id,session.key,updated?'Лимит изменён.':'Ключ не найден.');
+      }
+      if(session.type==='restore'){
+        const restored=store.restoreSecret(session.key,id,value.trim());
+        // В личном чате стараемся удалить сообщение с открытым ключом.
+        await call('deleteMessage',{chat_id:chat,message_id:msg.message_id}).catch(()=>{});
+        return keyMenu(chat,id,session.key,restored?'Ключ привязан.':'Не удалось привязать: ключ не совпадает.');
       }
       if(session.type==='test'){
         if(testing.has(id)||store.paused())return send(chat,'Генерация занята или выключена.',back,'error');

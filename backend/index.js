@@ -5,7 +5,7 @@ import { createApi } from './api.js';
 import { startBot } from './telegram.js';
 process.umask(0o077);
 const cfg = config();
-const store = new Store(cfg.dbPath);
+const store = new Store(cfg.dbPath, cfg.secret);
 const queue = new Queue(cfg.maxQueue);
 const server = createApi({cfg,store,queue});
 const controller = new AbortController();

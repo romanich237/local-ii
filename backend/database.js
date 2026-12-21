@@ -1,5 +1,5 @@
 import { DatabaseSync } from 'node:sqlite';
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash, randomBytes, createCipheriv, createDecipheriv, hkdfSync } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import path from 'node:path';
 import { HttpError } from './http.js';
@@ -7,7 +7,8 @@ import { HttpError } from './http.js';
 const hash = value => createHash('sha256').update(value).digest('hex');
 const date = () => new Date().toISOString().slice(0, 10);
 export class Store {
-  constructor(file) {
+  constructor(file, secret) {
+    this.encryptionKey = secret ? Buffer.from(hkdfSync('sha256', Buffer.from(secret,'hex'), 'cyxapuk-ai', 'api-key-storage-v1', 32)) : null;
     if (file !== ':memory:') mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
     this.db = new DatabaseSync(file);
     this.db.exec(`
@@ -21,11 +22,43 @@ export class Store {
         errors INTEGER DEFAULT 0, PRIMARY KEY(key_id,day));
       CREATE TABLE IF NOT EXISTS settings(name TEXT PRIMARY KEY, value TEXT NOT NULL);
     `);
+    if (!this.db.prepare("PRAGMA table_info(keys)").all().some(column=>column.name==='encrypted')) {
+      this.db.exec('ALTER TABLE keys ADD COLUMN encrypted TEXT');
+    }
+  }
+  encrypt(token) {
+    if (!this.encryptionKey) return null;
+    const iv = randomBytes(12);
+    const cipher = createCipheriv('aes-256-gcm', this.encryptionKey, iv);
+    const encrypted = Buffer.concat([cipher.update(token,'utf8'),cipher.final()]);
+    return Buffer.concat([iv,cipher.getAuthTag(),encrypted]).toString('base64');
+  }
+  secret(id, owner) {
+    const row = this.db.prepare('SELECT digest,encrypted FROM keys WHERE id=? AND owner=? AND active=1').get(id,String(owner));
+    if (!row?.encrypted || !this.encryptionKey) return null;
+    try {
+      const data = Buffer.from(row.encrypted,'base64');
+      const decipher = createDecipheriv('aes-256-gcm', this.encryptionKey, data.subarray(0,12));
+      decipher.setAuthTag(data.subarray(12,28));
+      const token = Buffer.concat([decipher.update(data.subarray(28)),decipher.final()]).toString('utf8');
+      return hash(token) === row.digest ? token : null;
+    } catch { return null; }
+  }
+  get(id, owner) {
+    return this.db.prepare('SELECT id,label,prefix,daily,active,created FROM keys WHERE id=? AND owner=?').get(id,String(owner));
+  }
+  restoreSecret(id, owner, token) {
+    if (!this.encryptionKey) return false;
+    return this.db.prepare('UPDATE keys SET encrypted=? WHERE id=? AND owner=? AND active=1 AND digest=?')
+      .run(this.encrypt(token),id,String(owner),hash(token)).changes > 0;
+  }
+  activeCount(owner) {
+    return this.db.prepare('SELECT count(*) AS count FROM keys WHERE owner=? AND active=1').get(String(owner)).count;
   }
   create(label, owner, daily) {
     const token = 'cyx_' + randomBytes(32).toString('hex');
-    const result = this.db.prepare('INSERT INTO keys(label,digest,prefix,owner,daily,created) VALUES(?,?,?,?,?,?)')
-      .run(label, hash(token), token.slice(0, 12), String(owner), daily, new Date().toISOString());
+    const result = this.db.prepare('INSERT INTO keys(label,digest,prefix,owner,daily,created,encrypted) VALUES(?,?,?,?,?,?,?)')
+      .run(label, hash(token), token.slice(0, 12), String(owner), daily, new Date().toISOString(), this.encrypt(token));
     return { id: Number(result.lastInsertRowid), token };
   }
   authenticate(token) {
@@ -35,10 +68,10 @@ export class Store {
     return key;
   }
   list(owner) {
-    return this.db.prepare('SELECT id,label,prefix,daily,active FROM keys WHERE owner=? ORDER BY id DESC LIMIT 100').all(String(owner));
+    return this.db.prepare('SELECT id,label,prefix,daily,active FROM keys WHERE owner=? AND active=1 ORDER BY id DESC LIMIT 100').all(String(owner));
   }
   revoke(id, owner) {
-    return this.db.prepare('UPDATE keys SET active=0 WHERE id=? AND owner=? AND active=1').run(id, String(owner)).changes > 0;
+    return this.db.prepare('UPDATE keys SET active=0,encrypted=NULL WHERE id=? AND owner=? AND active=1').run(id, String(owner)).changes > 0;
   }
   limit(id, owner, daily) {
     return this.db.prepare('UPDATE keys SET daily=? WHERE id=? AND owner=? AND active=1').run(daily, id, String(owner)).changes > 0;

@@ -24,6 +24,11 @@ export function table(rows) {
     '</table>';
 }
 
+// Нативный сворачиваемый блок Rich Message. Без open он скрыт по умолчанию.
+export function details(title, body) {
+  return '<details><summary>' + escapeHtml(title) + '</summary>' + body + '</details>';
+}
+
 export const rejected = error => [400, 404].includes(error.telegramCode);
 
 export function createPanelSender(call, send) {
@@ -37,7 +42,7 @@ export function createPanelSender(call, send) {
         const payload = {
           chat_id: chat, rich_message: { html: heading(title, icon, premium) + body },
           ...(markup ? { reply_markup: buildKeyboard(markup, premium) } : {}),
-          ...(editId ? { message_id: editId } : { protect_content: true }),
+          ...(editId ? { message_id: editId } : {}),
         };
         try {
           const message = await call(editId ? 'editMessageText' : 'sendRichMessage', payload);

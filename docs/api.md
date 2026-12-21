@@ -1,6 +1,6 @@
 # Документация Сухарик AI
 
-Локальный API для генерации текста, вопросов и ответов и конспектирования. Совместим с основной схемой OpenAI Chat Completions. В Telegram-боте доступны методы API и примеры cURL (Linux), curl.exe (Windows) и Python; остальные примеры находятся здесь.
+Локальный API для генерации текста, вопросов и ответов и конспектирования. Поддерживает текстовые маршруты OpenAI Chat Completions, Completions и Responses. В Telegram-боте доступны методы API и примеры cURL (Linux), curl.exe (Windows) и Python; остальные примеры находятся здесь.
 
 ## API
 
@@ -20,7 +20,10 @@
 |---|---|---|
 | GET | `/health` | Доступность API (без ключа) |
 | GET | `/v1/models` | Доступные модели |
-| POST | `/v1/chat/completions` | Получить текстовый ответ |
+| GET | `/v1/models/{id}` | Информация о модели |
+| POST | `/v1/chat/completions` | Диалог и генерация текста |
+| POST | `/v1/completions` | Генерация по строке prompt |
+| POST | `/v1/responses` | Современный API генерации |
 | POST | `/v1/jobs` | Создать фоновую задачу |
 | GET | `/v1/jobs/{id}` | Статус и результат задачи |
 | GET | `/v1/usage` | Суточная статистика ключа (UTC) |
@@ -43,9 +46,21 @@
 
 `local-ai` использует активную модель в боте. Явный ID, например `gemma-3-270m`, закрепляет конкретную установленную модель. Модель должна быть скачана заранее.
 
-### Результат
+### Форматы запросов и ответов
 
-Текст находится в `choices[0].message.content`, статистика — в `usage.prompt_tokens`, `usage.completion_tokens` и `usage.total_tokens`.
+| Маршрут | Вход | Текст ответа |
+|---|---|---|
+| Chat Completions | `messages`, `max_tokens` или `max_completion_tokens` | `choices[0].message.content` |
+| Completions | `prompt` (строка), `max_tokens` | `choices[0].text` |
+| Responses | `input` (строка или список сообщений), `instructions`, `max_output_tokens` | `output[0].content[0].text` |
+
+Responses возвращает `usage.input_tokens` и `usage.output_tokens`; остальные — `usage.prompt_tokens` и `usage.completion_tokens`. Все возвращают `usage.total_tokens`. Для Responses используйте `store: false`.
+
+### Потоковая выдача
+
+`stream: true` включает настоящий SSE-поток у трёх маршрутов генерации. Для Chat Completions и Completions можно запросить статистику через `stream_options: {"include_usage": true}`. Responses завершает поток событием `response.completed` или `response.incomplete`.
+
+Поддерживаются `temperature`, `top_p`, `stop`, `seed`, `frequency_penalty`, `presence_penalty`.
 
 При пустом ответе возможна одна повторная попытка в рамках исходного лимита выходных токенов и таймаута. Статистика включает обе попытки. Если ответа по-прежнему нет, API возвращает `503 empty_model_response`, а не успешный ответ без текста.
 
@@ -57,7 +72,7 @@
 
 ### Ограничения
 
-Контекст по умолчанию — 2048 токенов, выход до 256, одновременно один запрос. `max_tokens` по умолчанию 128, `temperature` — 0.2. Сообщения только текстовые: необязательный `system` первым, далее чередуются `user` и `assistant`, последнее сообщение — `user`. Потоковая выдача, tools и embeddings не поддерживаются.
+Контекст по умолчанию — 2048 токенов, выход до 256, одновременно один запрос. `max_tokens` по умолчанию 128, `temperature` — 0.2. Сообщения только текстовые: инструкции `system` / `developer` перед диалогом; последнее сообщение — `user`. Одна последовательность ответа за запрос. Completions использует шаблон диалога локальной Instruct-модели. Tools, embeddings, изображения, аудио и сохранение Responses не поддерживаются.
 
 ### Ошибки
 
@@ -191,6 +206,82 @@ response = requests.get(
 )
 response.raise_for_status()
 print(response.json())
+```
+
+## OpenAI SDK
+
+Официальные библиотеки OpenAI работают с локальным адресом. Нужен **ключ Сухарик AI**, а не ключ облачного OpenAI. Модель `local-ai` соответствует выбранной в боте. Используйте `base_url` / `baseURL` с окончанием `/v1`.
+
+Python:
+
+```bash
+python -m pip install openai
+```
+
+```python
+import os
+from openai import OpenAI
+
+client = OpenAI(
+    api_key=os.environ["AI_API_KEY"],
+    base_url="https://ai.example.com/v1",
+    timeout=600,
+    max_retries=0,
+)
+
+print(client.models.list().data)
+chat = client.chat.completions.create(
+    model="local-ai",
+    messages=[{"role": "user", "content": "Составь короткий конспект текста: ..."}],
+    max_completion_tokens=128,
+)
+print(chat.choices[0].message.content)
+
+response = client.responses.create(
+    model="local-ai",
+    input="Сформулируй три вопроса по тексту: ...",
+    max_output_tokens=128,
+    store=False,
+)
+print(response.output_text)
+
+stream = client.chat.completions.create(
+    model="local-ai",
+    messages=[{"role": "user", "content": "Объясни, что такое API"}],
+    max_tokens=128,
+    stream=True,
+    stream_options={"include_usage": True},
+)
+for chunk in stream:
+    if chunk.choices:
+        print(chunk.choices[0].delta.content or "", end="", flush=True)
+    if chunk.usage:
+        print("\n", chunk.usage)
+```
+
+JavaScript:
+
+```bash
+npm install openai
+```
+
+```javascript
+import OpenAI from 'openai';
+
+const client = new OpenAI({
+  apiKey: process.env.AI_API_KEY,
+  baseURL: 'https://ai.example.com/v1',
+  timeout: 600_000,
+  maxRetries: 0,
+});
+
+const response = await client.responses.create({
+  model: 'local-ai',
+  input: 'Кратко перескажи письмо: ...',
+  max_output_tokens: 128,
+  store: false,
+});
+console.log(response.output_text);
 ```
 
 ## Node.js

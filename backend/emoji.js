@@ -36,7 +36,6 @@ export function buildMessage(chat, text, markup, icon, premium) {
   const payload = {
     chat_id: chat,
     text: symbol ? symbol.fallback + ' ' + text : text,
-    protect_content: true,
   };
   if (symbol && premium) {
     // Telegram offsets and lengths are measured in UTF-16 code units.
