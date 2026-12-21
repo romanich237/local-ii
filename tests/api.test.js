@@ -69,3 +69,15 @@ test('HTTP API: авторизация, генерация, статистика
     assert.equal((await call('/v1/chat/completions',key.token,'POST',sample)).status,503);
   }finally{await new Promise(r=>server.close(r));store.close();}
 });
+
+test('Документация бота: все разделы доступны и используют текущий адрес API',async()=>{
+  const { readDocumentation } = await import('../backend/telegram.js');
+  const url = 'https://test.example.org:8443';
+  for (const section of ['api','curl','node','python','php']) {
+    const content = await readDocumentation(section,url);
+    assert.ok(content.includes(url + '/v1'));
+    assert.ok(!content.includes('https://ai.example.com'));
+    assert.ok(!content.includes('```'));
+  }
+  await assert.rejects(readDocumentation('unknown',url),/Неизвестный/);
+});

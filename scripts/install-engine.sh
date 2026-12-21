@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 cd "$(dirname "$0")/.."
-[ "$(uname -m)" = x86_64 ] || { echo "Версия 0.1.0 поддерживает x86_64."; exit 1; }
+[ "$(uname -m)" = x86_64 ] || { echo "Поддерживается архитектура x86_64."; exit 1; }
 target="$PWD/runtime/llama"
 if [[ -x "$target/llama-server" ]] && "$target/llama-server" --version 2>&1 | grep -q 'version: 7400'; then exit 0; fi
 tmp="$(mktemp -d)"

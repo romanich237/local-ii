@@ -1,0 +1,28 @@
+name: Проверка проекта
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          lfs: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Тесты
+        run: npm test
+      - name: Синтаксис
+        run: npm run check
+      - name: Манифест модели и указатель Git LFS
+        run: node scripts/verify-model.js --pointer

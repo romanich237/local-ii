@@ -10,6 +10,26 @@ const keyboard = {inline_keyboard:[
   [{text:'🖥 Состояние',callback_data:'status'},{text:'⚙️ Управление',callback_data:'settings'}],
 ]};
 const back = {inline_keyboard:[[{text:'← Главное меню',callback_data:'menu'}]]};
+
+const documentationSections = {
+  api: 'API',
+  curl: 'cURL',
+  node: 'Node.js',
+  python: 'Python',
+  php: 'PHP',
+};
+
+export async function readDocumentation(section, publicUrl) {
+  if (!Object.hasOwn(documentationSections, section)) throw new Error('Неизвестный раздел документации');
+  const markdown = await readFile(path.join(root, 'docs', 'api.md'), 'utf8');
+  const title = documentationSections[section];
+  const content = markdown.split(/^## /m).find(part => part.startsWith(title + '\n'));
+  if (!content) throw new Error('Раздел документации отсутствует: ' + title);
+  return content.trim()
+    .replace(/^```[a-z]*[ \t]*$/gm, '')
+    .replaceAll('https://ai.example.com', publicUrl);
+}
+
 export async function startBot({cfg,store,queue,signal}) {
   const endpoint = 'https://api.telegram.org/bot' + cfg.botToken;
   const sessions = new Map();
@@ -28,9 +48,6 @@ export async function startBot({cfg,store,queue,signal}) {
     while(chars.length > 3800) await call('sendMessage',{chat_id:chat,text:chars.splice(0,3800).join('')});
     return call('sendMessage',{chat_id:chat,text:chars.join(''),...(reply_markup ? {reply_markup}:{}),protect_content:true});
   }
-  const docs = {
-    api:'api.md', node:'nodejs.md', python:'python.md', curl:'curl.md', php:'php.md',
-  };
   async function handle(update) {
     const cb = update.callback_query;
     const msg = cb?.message || update.message;
@@ -73,9 +90,8 @@ export async function startBot({cfg,store,queue,signal}) {
     if (value==='docs' || value==='/docs') return send(chat,'Документация API\nBase URL: '+cfg.publicUrl+'/v1\nМодель: '+manifest.id,{inline_keyboard:[
       [{text:'Методы API',callback_data:'doc:api'},{text:'cURL',callback_data:'doc:curl'}],
       [{text:'Node.js',callback_data:'doc:node'},{text:'Python',callback_data:'doc:python'},{text:'PHP',callback_data:'doc:php'}],...back.inline_keyboard]});
-    if (value.startsWith('doc:') && docs[value.slice(4)]) {
-      const content=await readFile(path.join(root,'docs',docs[value.slice(4)]),'utf8');
-      return send(chat,content.replaceAll('https://ai.example.com',cfg.publicUrl),back);
+    if (value.startsWith('doc:') && Object.hasOwn(documentationSections, value.slice(4))) {
+      return send(chat, await readDocumentation(value.slice(4), cfg.publicUrl), back);
     }
     if (value==='stats') {
       const text=store.list(id).filter(k=>k.active).map(k=>{
