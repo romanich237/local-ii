@@ -1,91 +1,228 @@
 # Документация Сухарик AI
-Документация API и примеры интеграции. Эти же разделы доступны в Telegram-боте.
+
+Локальный API для генерации текста, вопросов и ответов и конспектирования. Совместим с основной схемой OpenAI Chat Completions. В Telegram-боте доступны методы API и примеры cURL (Linux), curl.exe (Windows) и Python; остальные примеры находятся здесь.
 
 ## API
-Сухарик AI — API v1
 
-Base URL: https://ai.example.com/v1
-Авторизация: Authorization: Bearer ВАШ_API_КЛЮЧ
-Content-Type: application/json
+### Подключение
 
-При использовании HTTP по IP ключи и данные передаются без TLS. Используйте только доверенную сеть или VPN; ограничьте доступ в firewall.
+**Base URL:** `https://ai.example.com/v1`
 
-GET /v1/models — список установленных моделей и псевдоним local-ai, который использует активную модель в боте. Явный ID, например gemma-3-270m, фиксирует модель в запросе.
-POST /v1/chat/completions — синхронная генерация.
-POST /v1/jobs — фоновая генерация, ответ 202 с id.
-GET /v1/jobs/{id} — статус: queued, running, completed, failed.
-GET /v1/usage — суточный расход ключа (UTC).
-GET /health — доступность самого API, не готовность модели (без ключа).
+**Авторизация:** `Authorization: Bearer ВАШ_API_КЛЮЧ`
 
-Тело генерации:
+**Content-Type:** `application/json`
+
+Создайте ключ в Telegram-боте. Если используется HTTP по IP, передавайте данные только через доверенную сеть или VPN.
+
+### Методы
+
+| Метод | Путь | Назначение |
+|---|---|---|
+| GET | `/health` | Доступность API (без ключа) |
+| GET | `/v1/models` | Доступные модели |
+| POST | `/v1/chat/completions` | Получить текстовый ответ |
+| POST | `/v1/jobs` | Создать фоновую задачу |
+| GET | `/v1/jobs/{id}` | Статус и результат задачи |
+| GET | `/v1/usage` | Суточная статистика ключа (UTC) |
+
+### Тело запроса
+
+Передайте JSON в `/v1/chat/completions` или `/v1/jobs`:
+
+```json
 {
   "model": "local-ai",
-  "messages": [{"role":"user","content":"Кратко перескажи письмо..."}],
+  "messages": [
+    {"role": "user", "content": "Кратко перескажи письмо: ..."}
+  ],
   "max_tokens": 128,
   "temperature": 0.2,
   "stream": false
 }
+```
 
-Ответ OpenAI-совместимый: choices[0].message.content, usage.
-Поддержка только текстовых сообщений; system первым, затем чередование user/assistant, последний user. Системная инструкция добавляется к первому user для Gemma.
-По умолчанию контекст 2048 и выход до 256 токенов, один запрос одновременно. Streaming, tools, embeddings не реализованы.
-Фоновые ответы хранятся в RAM 10 минут после завершения и исчезают при рестарте. Запрос засчитывается в лимит при принятии, даже если генерация не удалась.
-Ошибки: 400 — параметры/контекст; 401 — ключ; 429 — лимит/очередь; 503 — модель/память/пауза. Повторяйте с увеличивающейся задержкой.
-Не отправляйте лишние секреты. Не заменяйте оригинал письма: модель может ошибаться.
+`local-ai` использует активную модель в боте. Явный ID, например `gemma-3-270m`, закрепляет конкретную установленную модель. Модель должна быть скачана заранее.
 
-Учитывайте лицензию и условия использования выбранной модели. Вопросы по проекту: help@romanich237.dev.
+### Результат
 
-## cURL
-cURL
+Текст находится в `choices[0].message.content`, статистика — в `usage.prompt_tokens`, `usage.completion_tokens` и `usage.total_tokens`.
+
+При пустом ответе возможна одна повторная попытка в рамках исходного лимита выходных токенов и таймаута. Статистика включает обе попытки. Если ответа по-прежнему нет, API возвращает `503 empty_model_response`, а не успешный ответ без текста.
+
+### Фоновые задачи
+
+`POST /v1/jobs` возвращает HTTP 202 и идентификатор `id`. Проверяйте `GET /v1/jobs/{id}` каждые несколько секунд. Статусы: `queued`, `running`, `completed`, `failed`. При завершении ответ находится в `result`, при ошибке — в `error`.
+
+Ответы сохраняются в памяти 10 минут после завершения и удаляются при перезапуске.
+
+### Ограничения
+
+Контекст по умолчанию — 2048 токенов, выход до 256, одновременно один запрос. `max_tokens` по умолчанию 128, `temperature` — 0.2. Сообщения только текстовые: необязательный `system` первым, далее чередуются `user` и `assistant`, последнее сообщение — `user`. Потоковая выдача, tools и embeddings не поддерживаются.
+
+### Ошибки
+
+| Код | Причина |
+|---|---|
+| 400 | Неверные параметры, модель или контекст |
+| 401 | Нет ключа или ключ отозван |
+| 404 | Метод или задача не найдены |
+| 415 | Требуется JSON |
+| 429 | Суточный лимит или очередь |
+| 503 | Модель, нехватка памяти, пауза или пустой ответ |
+
+В JSON ошибки смотрите `error.message` и `error.code`. Запрос учитывается в лимите при принятии, в том числе при неудачной генерации. Для продолжительных задач используйте очередь. Условия использования зависят от выбранной модели. Поддержка: help@romanich237.dev.
+
+## cURL (Linux)
+
+### Подготовка
+
+В Linux или macOS задайте переменную окружения с API-ключом:
 
 ```bash
-curl --max-time 600 -fsS https://ai.example.com/v1/chat/completions \
+export AI_API_KEY='ВАШ_API_КЛЮЧ'
+```
+
+### Генерация
+
+```bash
+curl --max-time 600 -fsS 'https://ai.example.com/v1/chat/completions' \
   -H "Authorization: Bearer $AI_API_KEY" \
   -H 'Content-Type: application/json' \
-  -d '{"model":"local-ai","messages":[{"role":"user","content":"Кратко перескажи текст: ..."}],"max_tokens":128}'
+  -d '{
+    "model": "local-ai",
+    "messages": [{"role":"user","content":"Кратко перескажи текст: ..."}],
+    "max_tokens": 128
+  }'
+```
+
+### Список моделей и расход
+
+```bash
+curl -fsS 'https://ai.example.com/v1/models' \
+  -H "Authorization: Bearer $AI_API_KEY"
+
+curl -fsS 'https://ai.example.com/v1/usage' \
+  -H "Authorization: Bearer $AI_API_KEY"
+```
+
+Полученный JSON содержит ответ в `choices[0].message.content`.
+
+## curl.exe (Windows)
+
+### Подготовка
+
+Используйте PowerShell и именно `curl.exe`, а не псевдоним curl. Установите ключ в переменную текущей сессии.
+
+```powershell
+$env:AI_API_KEY = 'ВАШ_API_КЛЮЧ'
+$OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+```
+
+### Генерация
+
+```powershell
+$body = @{
+    model = "local-ai"
+    messages = @(@{
+        role = "user"
+        content = "Кратко перескажи текст: ..."
+    })
+    max_tokens = 128
+} | ConvertTo-Json -Depth 5 -Compress
+
+$body | curl.exe --max-time 600 -fsS `
+    "https://ai.example.com/v1/chat/completions" `
+    -H "Authorization: Bearer $env:AI_API_KEY" `
+    -H "Content-Type: application/json" `
+    --data-binary "@-"
+```
+
+### Список моделей и расход
+
+```powershell
+curl.exe -fsS "https://ai.example.com/v1/models" `
+    -H "Authorization: Bearer $env:AI_API_KEY"
+
+curl.exe -fsS "https://ai.example.com/v1/usage" `
+    -H "Authorization: Bearer $env:AI_API_KEY"
+```
+
+## Python
+
+### Подготовка
+
+Установите библиотеку:
+
+```bash
+python -m pip install requests
+```
+
+Задайте `AI_API_KEY` в окружении и укажите адрес своего API.
+
+### Генерация
+
+```python
+import os
+import requests
+
+response = requests.post(
+    "https://ai.example.com/v1/chat/completions",
+    headers={"Authorization": "Bearer " + os.environ["AI_API_KEY"]},
+    json={
+        "model": "local-ai",
+        "messages": [{"role": "user", "content": "Перескажи письмо: ..."}],
+        "max_tokens": 128,
+    },
+    timeout=600,
+)
+response.raise_for_status()
+data = response.json()
+print(data["choices"][0]["message"]["content"])
+print(data["usage"])
+```
+
+### Список моделей
+
+```python
+response = requests.get(
+    "https://ai.example.com/v1/models",
+    headers={"Authorization": "Bearer " + os.environ["AI_API_KEY"]},
+    timeout=10,
+)
+response.raise_for_status()
+print(response.json())
 ```
 
 ## Node.js
-Node.js 24+ — без дополнительных библиотек
+
+Node.js 24+; дополнительные npm-зависимости не требуются. Ключ передаётся через переменную окружения `AI_API_KEY`.
 
 ```javascript
 const response = await fetch('https://ai.example.com/v1/chat/completions', {
   method: 'POST',
   headers: {
     Authorization: 'Bearer ' + process.env.AI_API_KEY,
-    'Content-Type': 'application/json'
+    'Content-Type': 'application/json',
   },
   signal: AbortSignal.timeout(600000),
   body: JSON.stringify({
     model: 'local-ai',
-    messages: [{role:'user',content:'Составь три вопроса по тексту: ...'}],
-    max_tokens: 128
-  })
+    messages: [{ role: 'user', content: 'Составь три вопроса по тексту: ...' }],
+    max_tokens: 128,
+  }),
 });
 const data = await response.json();
-if (!response.ok) throw new Error(data.error?.message);
+if (!response.ok) throw new Error(data.error?.message ?? 'Ошибка API');
 console.log(data.choices[0].message.content);
-```
-
-## Python
-Python (requests)
-
-```python
-import os, requests
-r = requests.post(
-    "https://ai.example.com/v1/chat/completions",
-    headers={"Authorization": "Bearer " + os.environ["AI_API_KEY"]},
-    json={"model": "local-ai", "messages": [{"role": "user", "content": "Перескажи письмо: ..."}], "max_tokens": 128},
-    timeout=600
-)
-r.raise_for_status()
-print(r.json()["choices"][0]["message"]["content"])
+console.log(data.usage);
 ```
 
 ## PHP
-PHP (расширение cURL)
+
+PHP 8+ с расширением cURL.
 
 ```php
+<?php
 $ch = curl_init('https://ai.example.com/v1/chat/completions');
 curl_setopt_array($ch, [
     CURLOPT_POST => true,
@@ -93,18 +230,177 @@ curl_setopt_array($ch, [
     CURLOPT_TIMEOUT => 600,
     CURLOPT_HTTPHEADER => [
         'Authorization: Bearer ' . getenv('AI_API_KEY'),
-        'Content-Type: application/json'
+        'Content-Type: application/json',
     ],
     CURLOPT_POSTFIELDS => json_encode([
         'model' => 'local-ai',
         'messages' => [['role'=>'user','content'=>'Перескажи письмо: ...']],
-        'max_tokens' => 128
-    ])
+        'max_tokens' => 128,
+    ], JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR),
 ]);
 $result = curl_exec($ch);
-$code = curl_getinfo($ch, CURLINFO_HTTP_CODE);
+if ($result === false) {
+    throw new RuntimeException(curl_error($ch));
+}
+$status = curl_getinfo($ch, CURLINFO_HTTP_CODE);
 curl_close($ch);
-if ($code !== 200) throw new RuntimeException('Ошибка API: ' . $code);
-echo json_decode($result, true)['choices'][0]['message']['content'];
+$data = json_decode($result, true, 512, JSON_THROW_ON_ERROR);
+if ($status !== 200) {
+    throw new RuntimeException($data['error']['message'] ?? 'Ошибка API');
+}
+echo $data['choices'][0]['message']['content'];
 ```
 
+## Go
+
+Go 1.21+; используется стандартная библиотека.
+
+```go
+package main
+
+import (
+    "bytes"
+    "encoding/json"
+    "fmt"
+    "io"
+    "log"
+    "net/http"
+    "os"
+    "time"
+)
+
+func main() {
+    payload := map[string]any{
+        "model": "local-ai",
+        "messages": []map[string]string{
+            {"role": "user", "content": "Перескажи письмо: ..."},
+        },
+        "max_tokens": 128,
+    }
+    body, err := json.Marshal(payload)
+    if err != nil { log.Fatal(err) }
+
+    req, err := http.NewRequest(http.MethodPost,
+        "https://ai.example.com/v1/chat/completions", bytes.NewReader(body))
+    if err != nil { log.Fatal(err) }
+    req.Header.Set("Authorization", "Bearer "+os.Getenv("AI_API_KEY"))
+    req.Header.Set("Content-Type", "application/json")
+
+    client := &http.Client{Timeout: 10 * time.Minute}
+    res, err := client.Do(req)
+    if err != nil { log.Fatal(err) }
+    defer res.Body.Close()
+
+    if res.StatusCode != http.StatusOK {
+        raw, _ := io.ReadAll(res.Body)
+        log.Fatalf("HTTP %d: %s", res.StatusCode, raw)
+    }
+    var data struct {
+        Choices []struct {
+            Message struct {
+                Content string `json:"content"`
+            } `json:"message"`
+        } `json:"choices"`
+    }
+    if err := json.NewDecoder(res.Body).Decode(&data); err != nil {
+        log.Fatal(err)
+    }
+    if len(data.Choices) == 0 { log.Fatal("Пустой ответ") }
+    fmt.Println(data.Choices[0].Message.Content)
+}
+```
+
+## Java
+
+Java 17+; стандартный HTTP-клиент, для разбора JSON используется Jackson (`com.fasterxml.jackson.core:jackson-databind`). Добавьте актуальную совместимую версию зависимости в Maven или Gradle.
+
+```java
+import java.net.URI;
+import java.net.http.*;
+import java.time.Duration;
+import java.util.Map;
+import java.util.List;
+import com.fasterxml.jackson.databind.ObjectMapper;
+
+public class Main {
+    public static void main(String[] args) throws Exception {
+        var mapper = new ObjectMapper();
+        var payload = Map.of(
+            "model", "local-ai",
+            "messages", List.of(Map.of(
+                "role", "user", "content", "Перескажи письмо: ..."
+            )),
+            "max_tokens", 128
+        );
+
+        var request = HttpRequest.newBuilder()
+            .uri(URI.create("https://ai.example.com/v1/chat/completions"))
+            .header("Authorization", "Bearer " + System.getenv("AI_API_KEY"))
+            .header("Content-Type", "application/json")
+            .timeout(Duration.ofMinutes(10))
+            .POST(HttpRequest.BodyPublishers.ofString(mapper.writeValueAsString(payload)))
+            .build();
+
+        var response = HttpClient.newHttpClient()
+            .send(request, HttpResponse.BodyHandlers.ofString());
+        var data = mapper.readTree(response.body());
+        if (response.statusCode() != 200) {
+            throw new IllegalStateException(data.path("error").path("message").asText());
+        }
+        System.out.println(data.path("choices").get(0).path("message").path("content").asText());
+    }
+}
+```
+
+## C#
+
+.NET 8+; стандартные библиотеки System.Net.Http и System.Text.Json.
+
+```csharp
+using System;
+using System.Net.Http;
+using System.Net.Http.Headers;
+using System.Net.Http.Json;
+using System.Text.Json;
+
+using var client = new HttpClient { Timeout = TimeSpan.FromMinutes(10) };
+client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue(
+    "Bearer", Environment.GetEnvironmentVariable("AI_API_KEY")
+        ?? throw new InvalidOperationException("Укажите AI_API_KEY"));
+
+using var response = await client.PostAsJsonAsync(
+    "https://ai.example.com/v1/chat/completions",
+    new {
+        model = "local-ai",
+        messages = new[] { new { role = "user", content = "Перескажи письмо: ..." } },
+        max_tokens = 128
+    });
+
+using var data = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+if (!response.IsSuccessStatusCode)
+    throw new Exception(data.RootElement.GetProperty("error").GetProperty("message").GetString());
+
+Console.WriteLine(data.RootElement.GetProperty("choices")[0]
+    .GetProperty("message").GetProperty("content").GetString());
+```
+
+## Фоновая генерация
+
+Для длинной очереди предпочтительнее фоновая задача. Пример Linux/macOS с jq.
+
+```bash
+JOB_ID=$(curl -fsS 'https://ai.example.com/v1/jobs' \
+  -H "Authorization: Bearer $AI_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"local-ai","messages":[{"role":"user","content":"Составь конспект"}],"max_tokens":128}' \
+  | jq -r '.id')
+
+curl -fsS "https://ai.example.com/v1/jobs/$JOB_ID" \
+  -H "Authorization: Bearer $AI_API_KEY"
+```
+
+Повторяйте запрос статуса с задержкой, пока задача не перейдёт в `completed` или `failed`. Результат доступен как `result.choices[0].message.content`. При ошибке проверяйте `error.code`. Не отправляйте новую задачу для каждого запроса статуса.
+
+---
+
+Связь с разработчиком: [help@romanich237.dev](mailto:help@romanich237.dev).

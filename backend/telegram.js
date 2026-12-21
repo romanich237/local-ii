@@ -1,12 +1,14 @@
 import { setTimeout as sleep } from 'node:timers/promises';
-import { readFile } from 'node:fs/promises';
-import path from 'node:path';
-import { root, version } from './config.js';
+import { version } from './config.js';
 import { availableParallelism, freemem } from 'node:os';
 import { performance } from 'node:perf_hooks';
 import { activeModel, modelCatalog, modelById, installed, recommendation, ModelManager } from './models.js';
 import { createPanelSender, escapeHtml, paragraphs, table } from './rich.js';
 import { generate, validate } from './generation.js';
+import { HttpError } from './http.js';
+import { botMessages, completionText } from './completion.js';
+import { documentationSections, documentationPanel } from './documentation.js';
+export { readDocumentation } from './documentation.js';
 import { button, createTelegramSender } from './emoji.js';
 
 const keyboard = {
@@ -25,7 +27,8 @@ const seconds = ms => (ms / 1000).toFixed(2).replace('.', ',') + ' с';
 const tokenCount = value => Number.isSafeInteger(value) && value >= 0 ? String(value) : '—';
 
 export function answerPanel(model, result, duration, waiting) {
-  const answer = result.choices?.[0]?.message?.content?.trim() || 'Модель вернула пустой ответ.';
+  const answer = completionText(result);
+  const emptyMessage = 'Модель не смогла сформировать ответ. Уточните запрос или выберите другую модель.';
   const usage = result.usage || {};
   const total = usage.total_tokens ?? (Number.isSafeInteger(usage.prompt_tokens) && Number.isSafeInteger(usage.completion_tokens)
     ? usage.prompt_tokens + usage.completion_tokens : undefined);
@@ -34,33 +37,17 @@ export function answerPanel(model, result, duration, waiting) {
     ['Токены запроса', tokenCount(usage.prompt_tokens)], ['Токены ответа', tokenCount(usage.completion_tokens)],
     ['Всего токенов', tokenCount(total)],
   ];
-  const speed = result.timings?.predicted_per_second;
-  if (Number.isFinite(speed) && speed > 0) rows.push(['Скорость', speed.toFixed(1).replace('.', ',') + ' ток/с']);
+  // Средняя скорость по измеренному времени обработки (включая загрузку, prefill и повтор).
+  const speed = Number.isSafeInteger(usage.completion_tokens) && duration >= 50
+    ? usage.completion_tokens / (duration / 1000) : 0;
+  if (answer && Number.isFinite(speed) && speed > 0) rows.push(['Средняя скорость', speed.toFixed(2).replace('.', ',') + ' ток/с']);
+  if (result.generation_attempts > 1) rows.push(['Попыток', String(result.generation_attempts)]);
   if (result.choices?.[0]?.finish_reason === 'length') rows.push(['Завершение', 'Достигнут лимит ответа']);
   return {
-    title: 'Ответ модели', icon: 'bot', markup: answerActions,
-    body: paragraphs(answer) + '<hr/><h2>Статистика генерации</h2>' + table(rows),
-    text: answer + '\n\n' + rows.map(([key, value]) => key + ': ' + value).join('\n'),
+    title: answer ? 'Ответ модели' : 'Ошибка генерации', icon: answer ? 'bot' : 'error', markup: answerActions,
+    body: paragraphs(answer || emptyMessage) + '<hr/><h2>Статистика генерации</h2>' + table(rows),
+    text: (answer || emptyMessage) + '\n\n' + rows.map(([key, value]) => key + ': ' + value).join('\n'),
   };
-}
-
-const documentationSections = {
-  api: 'API',
-  curl: 'cURL',
-  node: 'Node.js',
-  python: 'Python',
-  php: 'PHP',
-};
-
-export async function readDocumentation(section, publicUrl) {
-  if (!Object.hasOwn(documentationSections, section)) throw new Error('Неизвестный раздел документации');
-  const markdown = await readFile(path.join(root, 'docs', 'api.md'), 'utf8');
-  const title = documentationSections[section];
-  const content = markdown.split(/^## /m).find(part => part.startsWith(title + '\n'));
-  if (!content) throw new Error('Раздел документации отсутствует: ' + title);
-  return content.trim()
-    .replace(/^```[a-z]*[ \t]*$/gm, '')
-    .replaceAll('https://ai.example.com', publicUrl);
 }
 
 export async function startBot({cfg,store,queue,signal}) {
@@ -115,12 +102,12 @@ export async function startBot({cfg,store,queue,signal}) {
     });
     const details = rows.map(({model,fit,state}) =>
       (fit.recommended ? '🟢 ' : '🔴 ') + model.name + ' · ' + state + '\n' +
-      model.quant + ' · ' + formatMB(model.bytes) + ' · ~' + fit.ram + ' МиБ RAM\n' + model.description);
+      model.quant + ' · ' + formatMB(model.bytes) + ' · ' + fit.ram + ' МБ RAM\n' + model.description);
     const progress = manager.progress;
     const pending = progress ? 'Сейчас: ' + modelById(progress.id).name + ' — ' +
       (progress.phase === 'downloading' ? Math.floor(progress.bytes/modelById(progress.id).bytes*100) + '%' : 'проверка') : '';
-    const hardwareText = 'Доступно RAM: ' + hardware.available_mb + ' МиБ · CPU: ' + hardware.cores +
-      (hardware.memory_limit_mb ? ' · лимит движка: ' + hardware.memory_limit_mb + ' МиБ' : '');
+    const hardwareText = 'Доступно RAM: ' + hardware.available_mb + ' МБ · CPU: ' + hardware.cores +
+      (hardware.memory_limit_mb ? ' · лимит движка: ' + hardware.memory_limit_mb + ' МБ' : '');
     const legend = '🟢 Рекомендуется · 🔴 повышенная нагрузка (выбор разрешён). Оценки RAM ориентировочные.';
     return panel(chat, { title:'Модели', icon:'bot',
       body: paragraphs(hardwareText) + details.map(detail=>'<hr/>'+paragraphs(detail)).join('') +
@@ -213,15 +200,21 @@ export async function startBot({cfg,store,queue,signal}) {
       sessions.set(id,{type:'limit',key:Number(value.split(':')[1]),expires:Date.now()+300000});
       return send(chat,'Введите новый суточный лимит (1–100000).',undefined,'settings');
     }
-    if (value==='docs' || value==='/docs') {
-      const rows=[['Base URL',cfg.publicUrl+'/v1'],['Модель API','local-ai'],['Активна',selected().name]];
-      return panel(chat,{title:'Документация API',icon:'docs',body:table(rows),text:rows.map(([k,v])=>k+': '+v).join('\n'),
-        markup:{inline_keyboard:[
-          [button('Методы API','doc:api','docs'),button('cURL','doc:curl','docs')],
-          [button('Node.js','doc:node','docs'),button('Python','doc:python','docs'),button('PHP','doc:php','docs')],...back.inline_keyboard]}});
+    if (value==='docs' || value==='/docs' || (value.startsWith('doc:') && !Object.hasOwn(documentationSections,value.slice(4)))) {
+      const rows=[['Base URL',cfg.publicUrl+'/v1'],['Авторизация','Bearer API-ключ'],['Модель API','local-ai'],['Активна',selected().name]];
+      const menu={inline_keyboard:[
+        [button('Методы API','doc:api','docs','primary')],
+        [button('cURL · Linux','doc:curl','server'),button('curl.exe · Windows','doc:curlwin','server')],
+        [button('Python','doc:python','docs')],...back.inline_keyboard,
+      ]};
+      const notice=cfg.publicUrl.startsWith('http:')?'HTTP не шифрует ключи и данные. Используйте доверенную сеть.':'';
+      return panel(chat,{title:'Документация API',icon:'docs',
+        body:table(rows)+(notice?'<footer>'+escapeHtml(notice)+'</footer>':''),
+        text:rows.map(([k,v])=>k+': '+v).join('\n')+(notice?'\n\n'+notice:''),markup:menu});
     }
     if (value.startsWith('doc:') && Object.hasOwn(documentationSections, value.slice(4))) {
-      return send(chat, await readDocumentation(value.slice(4), cfg.publicUrl), back, 'docs');
+      const markup={inline_keyboard:[[button('← Документация','docs','docs')],...back.inline_keyboard]};
+      return panel(chat,await documentationPanel(value.slice(4),cfg.publicUrl,markup));
     }
     if (value==='stats') {
       const text=store.list(id).filter(k=>k.active).map(k=>{
@@ -237,7 +230,7 @@ export async function startBot({cfg,store,queue,signal}) {
       const state={idle:'Выгружена',loading:'Загружается',ready:'В памяти',stopping:'Выгружается'}[d.status]||'Недоступен';
       const rows=[['Выбрана',selected().name],['В движке',modelById(d.model)?.name||'—'],['Движок',state],
         ['Генерация',paused?'Приостановлена':'Включена'],['Очередь',queue.size+'/'+cfg.maxQueue],
-        ['Доступно RAM',d.available_mb+' МиБ'],['API',cfg.publicUrl]];
+        ['Доступно RAM',d.available_mb+' МБ'],['API',cfg.publicUrl]];
       const markup={inline_keyboard:[
         [button(paused?'Включить генерацию':'Приостановить генерацию',paused?'resume':'pause',paused?'success':'error',paused?'success':'danger')],
         [button('Обновить состояние','status','stats')],...back.inline_keyboard,
@@ -269,29 +262,32 @@ export async function startBot({cfg,store,queue,signal}) {
         if(testing.has(id)||store.paused())return send(chat,'Генерация занята или выключена.',back,'error');
         try{
           const model=selected();
-          const payload=validate({model:model.id,messages:[{role:'user',content:value}]},cfg);
+          const payload=validate({model:model.id,messages:botMessages(value)},cfg);
           queue.assertSpace(); testing.add(id);
           const queuedAt=performance.now();
           let startedAt;
           const task=queue.add(async ()=>{
-            if(store.paused())throw new Error('Генерация приостановлена.');
+            if(store.paused())throw new HttpError(503,'Генерация приостановлена.','paused');
             startedAt=performance.now();
             const result=await generate(payload,cfg,signal);
             return {result,duration:performance.now()-startedAt,waiting:startedAt-queuedAt};
           },signal);
-          const outcome=task.then(data=>({data}),error=>({error}));
+          const outcome=task.then(data=>({data}),error=>({error,duration:startedAt===undefined?null:performance.now()-startedAt,waiting:startedAt===undefined?null:startedAt-queuedAt}));
           const progress=await panel(chat,{title:'Обработка запроса',icon:'chat',
             body:paragraphs(model.name+'\nЗапрос в очереди или уже обрабатывается.'),
             text:model.name+'\nЗапрос в очереди или уже обрабатывается.'}).catch(()=>null);
-          void outcome.then(async ({data,error})=>{
+          void outcome.then(async ({data,error,duration,waiting})=>{
             if(signal.aborted)return;
             if(error) {
-              const text=error.code ? error.message : 'Не удалось выполнить запрос.';
+              if(error.code==='empty_model_response' && duration!==null) {
+                return panel(chat,{...answerPanel(model,{usage:error.usage},duration,waiting),editId:progress?.message_id});
+              }
+              const text=error instanceof HttpError ? error.message : 'Не удалось выполнить запрос.';
               return panel(chat,{title:'Ошибка генерации',icon:'error',body:paragraphs(text),text,markup:answerActions,editId:progress?.message_id});
             }
             return panel(chat,{...answerPanel(model,data.result,data.duration,data.waiting),editId:progress?.message_id});
           }).catch(()=>{}).finally(()=>testing.delete(id));
-        }catch{testing.delete(id);return send(chat,'Модель занята или запрос слишком длинный.',back,'error');}
+        }catch(error){testing.delete(id);return send(chat,error instanceof HttpError ? error.message : 'Не удалось принять запрос.',answerActions,'error');}
         return;
       }
     }

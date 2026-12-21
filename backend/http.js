@@ -21,7 +21,7 @@ export function failure(res, error) {
     message: known ? error.message : 'Внутренняя ошибка сервиса',
     type: status >= 500 ? 'server_error' : 'invalid_request_error',
     code: known ? error.code : 'internal_error',
-  } });
+  }, ...(known && error.usage ? {usage:error.usage} : {}) });
 }
 export async function body(req, max = 32768) {
   if (!/^application\/json(?:\s*;|$)/i.test(req.headers['content-type'] || '')) throw new HttpError(415, 'Требуется application/json');

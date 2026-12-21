@@ -55,8 +55,8 @@ export function createApi({cfg, store, queue, infer=generate}) {
         if (job) Object.assign(job,{status:'completed',result,expires:Date.now()+ttl});
         return result;
       }, error => {
-        store.finish(key.id,day,null,true);
-        if (job) Object.assign(job,{status:'failed',error:{message:error instanceof HttpError ? error.message : 'Ошибка генерации',code:error.code || 'model_error'},expires:Date.now()+ttl});
+        store.finish(key.id,day,error.usage ? {usage:error.usage} : null,true);
+        if (job) Object.assign(job,{status:'failed',error:{message:error instanceof HttpError ? error.message : 'Ошибка генерации',code:error.code || 'model_error'},...(error.usage ? {usage:error.usage} : {}),expires:Date.now()+ttl});
         throw error;
       });
       if (asyncJob) { tracked.catch(()=>{}); return json(res,202,{id,status:'queued'}); }

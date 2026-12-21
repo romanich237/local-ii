@@ -41,7 +41,11 @@ export async function generate(payload, cfg, signal) {
       body:JSON.stringify(payload), signal: signal ? AbortSignal.any([signal, timeout]) : timeout
     });
     const result = await response.json();
-    if (!response.ok) throw new HttpError(response.status, result.error?.message || 'Ошибка модели', result.error?.code || 'model_error');
+    if (!response.ok) {
+      const error = new HttpError(response.status, result.error?.message || 'Ошибка модели', result.error?.code || 'model_error');
+      if (result.usage) error.usage = result.usage;
+      throw error;
+    }
     return result;
   } catch (error) {
     if (error instanceof HttpError) throw error;

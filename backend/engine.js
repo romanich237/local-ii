@@ -9,6 +9,7 @@ import path from 'node:path';
 import { modelById, modelPath } from './models.js';
 import { body, json, failure, HttpError } from './http.js';
 import { validate } from './generation.js';
+import { completeWithRetry } from './completion.js';
 
 const cfg = config();
 const upstream = 'http://127.0.0.1:' + cfg.llamaPort;
@@ -128,12 +129,15 @@ const server = http.createServer(async (req,res) => {
     const payload = validate(await body(req),cfg);
     const signal = AbortSignal.any([controller.signal,AbortSignal.timeout(cfg.timeout)]);
     await startModel(modelById(payload.model), signal);
-    await checkContext(payload,signal);
-    const result = await fetch(upstream + '/v1/chat/completions', {
-      method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...payload,cache_prompt:false}),signal
-    });
-    const data = await result.json();
-    if (!result.ok) throw new HttpError(result.status === 400 ? 400 : 503, 'Модель не смогла выполнить запрос', 'model_error');
+    const data = await completeWithRetry(payload, async attempt => {
+      await checkContext(attempt,signal);
+      const result = await fetch(upstream + '/v1/chat/completions', {
+        method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...attempt,cache_prompt:false}),signal
+      });
+      const response = await result.json();
+      if (!result.ok) throw new HttpError(result.status === 400 ? 400 : 503, 'Модель не смогла выполнить запрос', 'model_error');
+      return response;
+    },signal);
     if (controller.signal.aborted) throw new HttpError(499,'Запрос отменён','cancelled');
     json(res,200,data);
   } catch (e) {
