@@ -118,13 +118,19 @@ async function checkContext(payload, signal) {
   if (!Array.isArray(result.tokens)) throw new HttpError(503, 'Ошибка токенизатора', 'model_error');
   if (result.tokens.length + payload.max_tokens + 16 > cfg.context) throw new HttpError(400, 'Текст превышает контекст модели. Сократите запрос', 'context_length_exceeded');
 }
-const server = http.createServer(async (req,res) => {
+const server = http.createServer({maxHeaderSize:8192,requestTimeout:15000,headersTimeout:10000,connectionsCheckingInterval:1000},async (req,res) => {
   let acquired = false;
   const controller = new AbortController();
   res.on('close', () => { if (!res.writableEnded) controller.abort(); });
   try {
     if (!authorized(req)) throw new HttpError(401, 'Нет доступа');
     if (req.method === 'GET' && req.url === '/health') return json(res,200,{status:state,busy,available_mb:availableMB(),model:loadedModel,cores:availableParallelism(),memory_limit_mb:memoryLimitMB()});
+    if (req.method==='POST' && req.url==='/unload') {
+      if (busy) throw new HttpError(409,'Модель занята','model_busy');
+      busy=acquired=true;
+      await stopModel();
+      return json(res,200,{status:'idle'});
+    }
     if (req.method !== 'POST' || req.url !== '/generate') throw new HttpError(404,'Не найдено');
     if (busy) throw new HttpError(429, 'Модель занята', 'model_busy');
     busy = acquired = true;
@@ -154,7 +160,7 @@ const server = http.createServer(async (req,res) => {
     const error=e instanceof HttpError?e:new HttpError(503,'Ошибка или таймаут генерации','model_unavailable');
     if (res.headersSent) {
       if (!res.destroyed && !res.writableEnded) res.end(JSON.stringify({type:'error',status:error.status,error:{message:error.message,code:error.code},usage:error.usage})+'\n');
-    } else failure(res,error);
+    } else failure(res,error,req);
   } finally {
     if (acquired) {
       if (controller.signal.aborted) await stopModel();

@@ -1,0 +1,69 @@
+name: Публикация релиза
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/release.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-main
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          lfs: false
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: npm run check
+      - run: node scripts/verify-model.js --pointer
+
+  publish:
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          lfs: false
+          persist-credentials: false
+      - name: Опубликовать v0.8.0
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="$(node -p "require('./package.json').version")"
+          if [[ "$version" != "0.8.0" ]]; then
+            echo "Этот workflow предназначен для выпуска 0.8.0."
+            exit 0
+          fi
+          tag="v$version"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "Релиз уже существует."
+            exit 0
+          fi
+          cat > "$RUNNER_TEMP/release-notes.md" <<'NOTES'
+          ### Безопасность API
+          - Новые ключи sk-, перевыпуск с сохранением лимитов и статистики.
+          - Ограничения частоты обращений, одновременных запросов, размера и времени чтения JSON.
+          - Быстрое освобождение очереди при отключении клиента и изоляция фоновых задач.
+
+          ### Управление моделями
+          - Удаление отдельной модели и всех весов с подтверждением.
+          - Перенос Gemma в хранилище данных, выгрузка из RAM перед удалением.
+          - Обновление не восстанавливает удалённые веса.
+
+          Обновление: `sudo bash /opt/cyxapuk-ai/update.sh` или через Telegram-бота.
+          NOTES
+          gh release create "$tag" --target "$GITHUB_SHA" --title "Сухарик AI $version" --notes-file "$RUNNER_TEMP/release-notes.md"

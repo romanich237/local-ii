@@ -2,18 +2,24 @@ import { randomUUID } from 'node:crypto';
 import { statSync } from 'node:fs';
 import { HttpError } from './http.js';
 import { validate } from './generation.js';
-import { activeModel, installed, modelCatalog, modelPath } from './models.js';
+import { activeModel, modelCatalog, modelPath } from './models.js';
 
 const invalid = message => { throw new HttpError(400,message); };
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const id = prefix => prefix + randomUUID().replaceAll('-','');
 export const generationRoutes = new Set(['/v1/chat/completions','/v1/completions','/v1/responses','/v1/jobs']);
 export function availableModels(cfg,store) {
-  const models=modelCatalog.filter(model=>installed(cfg,model)).map(model=>({
-    id:model.id,object:'model',owned_by:model.owner,
-    created:Math.floor(statSync(modelPath(cfg,model)).mtimeMs/1000),
-  }));
-  const current=models.find(model=>model.id===activeModel(cfg,store).id);
+  const models=[];
+  for (const model of modelCatalog) {
+    // Один stat на модель, без повторного обхода каталога для local-ai.
+    try {
+      const file=statSync(modelPath(cfg,model),{throwIfNoEntry:false});
+      if (file?.isFile() && file.size===model.bytes) models.push({
+        id:model.id,object:'model',owned_by:model.owner,created:Math.floor(file.mtimeMs/1000),
+      });
+    } catch {}
+  }
+  const current=models.find(model=>model.id===store.activeModelId()) || models[0];
   return current?[{...current,id:'local-ai',owned_by:'local',active_model:current.id},...models]:models;
 }
 function text(value) {
@@ -76,7 +82,7 @@ export function normalizeRequest(route,input,cfg,store) {
     dialog=[{role:'user',content:input.prompt}];
   } else dialog=messages(input.messages);
   if (input.max_tokens!==undefined && input.max_completion_tokens!==undefined) invalid('Укажите только один лимит токенов');
-  const normalized={model:input.model==='local-ai'?activeModel(cfg,store).id:input.model,messages:dialog,stream};
+  const normalized={model:input.model==='local-ai'?activeModel(cfg,store)?.id:input.model,messages:dialog,stream};
   const maxTokens=kind==='response'?input.max_output_tokens:input.max_completion_tokens??input.max_tokens;
   if (maxTokens!==undefined) normalized.max_tokens=maxTokens;
   for (const key of ['temperature','top_p','frequency_penalty','presence_penalty','seed','stop']) {

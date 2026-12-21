@@ -54,12 +54,11 @@ port="$(sed -n 's/^API_PORT=//p' .env)"
 rollback() {
   echo "Обновление не прошло, возвращаем $old"
   set +e
-  git reset --hard "$old"
-  git lfs pull
+  GIT_LFS_SKIP_SMUDGE=1 git reset --hard "$old"
   systemctl restart cyxapuk-ai-engine cyxapuk-ai
 }
-# Модель берётся из LFS, проверяется перед рестартом. .env и БД не отслеживаются.
-if ! git merge --ff-only "$new" || ! git lfs pull || ! node scripts/verify-model.js || ! npm run check; then rollback; exit 1; fi
+# При обновлении код и LFS-указатель обновляются без скачивания весов.
+if ! GIT_LFS_SKIP_SMUDGE=1 git merge --ff-only "$new" || ! node scripts/verify-model.js || ! npm run check; then rollback; exit 1; fi
 # Системные unit-файлы не обновляем автоматически: изменения прав/ресурсов — вручную.
 if ! systemctl restart cyxapuk-ai-engine cyxapuk-ai || ! curl --retry 8 --retry-delay 1 --retry-connrefused -fsS "http://127.0.0.1:$port/health"; then rollback; exit 1; fi
 result=installed

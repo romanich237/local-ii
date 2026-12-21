@@ -7,3 +7,5 @@ node_modules/
 *.sqlite*
 *.log
 *.part
+
+.model-storage-v2

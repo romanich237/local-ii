@@ -55,7 +55,7 @@ export function installed(cfg, model) {
 
 export function activeModel(cfg, store) {
   const selected = modelById(store.activeModelId());
-  return selected && installed(cfg, selected) ? selected : defaultModel;
+  return selected && installed(cfg, selected) ? selected : modelCatalog.find(model=>installed(cfg,model)) || null;
 }
 
 export function recommendation(model, resources, context = 2048) {
@@ -99,7 +99,6 @@ export class ModelManager {
         this.store.setActiveModelId(model.id);
         return;
       }
-      if (model.id === defaultModel.id) throw new Error('Базовый файл повреждён. Выполните git lfs pull на сервере.');
       const directory = modelDirectory(this.cfg);
       await mkdir(directory, { recursive: true, mode: 0o700 });
       temporary = file + '.part';

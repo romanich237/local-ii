@@ -1,28 +1,52 @@
 import { HttpError } from './http.js';
+
 export class Queue {
-  constructor(max) { this.max = max; this.running = false; this.pending = []; }
-  get size() { return this.pending.length + Number(this.running); }
-  assertSpace() { if (this.size >= this.max) throw new HttpError(429, 'Очередь заполнена, попробуйте позже', 'queue_full'); }
-  add(task, signal) {
+  constructor(max) {
+    this.max=max;
+    this.running=false;
+    this.pending=[];
+    this.maintenance=false;
+  }
+  get size() { return this.pending.length+Number(this.running); }
+  assertSpace() {
+    if (this.maintenance) throw new HttpError(503,'Обслуживание моделей, повторите запрос позже','maintenance');
+    if (this.size>=this.max) throw new HttpError(429,'Очередь заполнена, попробуйте позже','queue_full');
+  }
+  beginMaintenance() {
+    if (this.maintenance || this.size) throw new HttpError(409,'Дождитесь завершения всех запросов','model_busy');
+    this.maintenance=true;
+  }
+  endMaintenance() { this.maintenance=false; }
+  add(task,signal) {
     this.assertSpace();
-    if (signal?.aborted) return Promise.reject(new HttpError(499, 'Запрос отменён', 'cancelled'));
-    return new Promise((resolve, reject) => {
-      const item = { task, resolve, reject, signal };
+    if (signal?.aborted) return Promise.reject(new HttpError(499,'Запрос отменён','cancelled'));
+    return new Promise((resolve,reject)=>{
+      const item={task,resolve,reject,signal};
+      item.cancel=()=>{
+        const index=this.pending.indexOf(item);
+        if (index!==-1) {
+          this.pending.splice(index,1);
+          signal?.removeEventListener('abort',item.cancel);
+          reject(new HttpError(499,'Запрос отменён','cancelled'));
+        }
+      };
+      signal?.addEventListener('abort',item.cancel,{once:true});
       this.pending.push(item);
-      this.drain();
+      void this.drain();
     });
   }
   async drain() {
     if (this.running) return;
-    this.running = true;
+    this.running=true;
     try {
       while (this.pending.length) {
-        const item = this.pending.shift();
+        const item=this.pending.shift();
+        item.signal?.removeEventListener('abort',item.cancel);
         try {
-          if (item.signal?.aborted) throw new HttpError(499, 'Запрос отменён', 'cancelled');
+          if (item.signal?.aborted) throw new HttpError(499,'Запрос отменён','cancelled');
           item.resolve(await item.task());
-        } catch (e) { item.reject(e); }
+        } catch (error) { item.reject(error); }
       }
-    } finally { this.running = false; }
+    } finally { this.running=false; }
   }
 }

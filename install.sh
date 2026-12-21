@@ -168,6 +168,8 @@ LLAMA_BIN=/opt/cyxapuk-ai/runtime/llama/llama-server
 CONTEXT_SIZE=2048
 MAX_OUTPUT_TOKENS=256
 MAX_QUEUE=8
+API_RATE_LIMIT=60
+API_KEY_CONCURRENCY=2
 DEFAULT_DAILY_LIMIT=100
 MIN_AVAILABLE_MB=400
 IDLE_SECONDS=300
@@ -176,6 +178,8 @@ TZ=Europe/Moscow
 ENV
 chown root:cyxapuk-ai .env
 chmod 0640 .env
+# Переносим исходные веса из Git в удаляемое хранилище данных.
+node scripts/verify-model.js
 chmod 0755 install.sh update.sh scripts/*.sh
 install -m 0644 deploy/*.service deploy/*.timer /etc/systemd/system/
 systemctl daemon-reload
