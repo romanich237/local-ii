@@ -59,6 +59,7 @@ echo "Локальные порты: API $api_port, шлюз $engine_port, llama
 echo '1. HTTPS через Nginx на 443 (по умолчанию)'
 echo '2. HTTPS через Nginx на другом порту'
 echo '3. Только локальный доступ (существующий прокси можно настроить вручную)'
+echo '4. HTTP по IPv4 через Nginx (без домена и сертификата)'
 read -rp 'Выбор [1]: ' publication
 domain=""
 public_port=""
@@ -84,6 +85,11 @@ case "${publication:-1}" in
     [[ "$public_port" = 443 ]] || public_url="$public_url:$public_port"
     ;;
   3) ;;
+  4)
+    source scripts/http-proxy.sh
+    prompt_http_endpoint "$api_port" "$engine_port" "$llama_port"
+    configure_http_proxy "$http_ip" "$http_port" "$api_port"
+    ;;
   *) exit 1 ;;
 esac
 
@@ -177,6 +183,11 @@ if [[ -d .git ]] && [[ "$(git branch --show-current)" = main ]] && [[ "$(git rem
   if [[ "${autoupdate,,}" != n ]]; then systemctl enable --now cyxapuk-ai-update.timer; fi
 else
   echo 'Автообновление не включено: нужен Git-клон romanich237/local-ii, ветка main.'
+fi
+if [[ "${publication:-1}" = 4 ]]; then
+  curl --noproxy '*' --retry 5 --retry-connrefused --retry-delay 1 -fsS -H "Host: $http_ip" "http://127.0.0.1:$http_port/health"
+  echo
+  echo "Для доступа из другой сети разрешите TCP $http_port только доверенным IP в firewall при необходимости."
 fi
 echo "Готово. API: $public_url/v1"
 echo "Откройте своего Telegram-бота и отправьте /start."

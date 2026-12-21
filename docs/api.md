@@ -8,6 +8,8 @@ Base URL: https://ai.example.com/v1
 Авторизация: Authorization: Bearer ВАШ_API_КЛЮЧ
 Content-Type: application/json
 
+При использовании HTTP по IP ключи и данные передаются без TLS. Используйте только доверенную сеть или VPN; ограничьте доступ в firewall.
+
 GET /v1/models — список установленных моделей и псевдоним local-ai, который использует активную модель в боте. Явный ID, например gemma-3-270m, фиксирует модель в запросе.
 POST /v1/chat/completions — синхронная генерация.
 POST /v1/jobs — фоновая генерация, ответ 202 с id.
