@@ -28,7 +28,7 @@ if ! "$node_home/bin/node" -e 'process.exit(Number(process.versions.node.split("
   tar -xJf "$tmp/$name" --strip-components=1 -C "$node_home"
   rm -rf "$tmp"
 fi
-export PATH="$node_home/bin:/usr/local/bin:/usr/bin:/bin"
+export PATH="$node_home/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 node --version
 if [[ ! -x "$node_home/bin/pm2" ]]; then npm install --global --prefix "$node_home" pm2@6.0.13; fi
 if [[ -d .git ]]; then git lfs install --local; git lfs pull; fi
@@ -133,7 +133,7 @@ NGINX
   if ! nginx -t || ! systemctl reload nginx; then rm -f "$conf"; nginx -t && systemctl reload nginx || true; exit 1; fi
   mkdir -p /etc/letsencrypt/renewal-hooks/deploy
   if [[ ! -e /etc/letsencrypt/renewal-hooks/deploy/cyxapuk-ai-nginx ]]; then
-    printf '#!/bin/sh\nnginx -t && systemctl reload nginx\n' > /etc/letsencrypt/renewal-hooks/deploy/cyxapuk-ai-nginx
+    printf '#!/bin/sh\n/usr/sbin/nginx -t && /usr/bin/systemctl reload nginx\n' > /etc/letsencrypt/renewal-hooks/deploy/cyxapuk-ai-nginx
     chmod 0755 /etc/letsencrypt/renewal-hooks/deploy/cyxapuk-ai-nginx
   fi
 fi

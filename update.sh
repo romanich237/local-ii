@@ -2,7 +2,7 @@
 set -Eeuo pipefail
 [[ $EUID == 0 ]] || { echo "Запустите через sudo."; exit 1; }
 cd "$(dirname "$0")"
-export PATH=/opt/cyxapuk-node/bin:/usr/local/bin:/usr/bin:/bin
+export PATH=/opt/cyxapuk-node/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 exec 9>/run/lock/cyxapuk-ai-update.lock
 flock -n 9 || { echo "Обновление уже выполняется"; exit 0; }
 [[ -d .git && -f .env ]] || { echo "Нужен установленный Git-клон."; exit 1; }
