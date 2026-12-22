@@ -1,5 +1,5 @@
 [Unit]
-Description=Cyxapuk AI isolated CPU model engine
+Description=Cyxapuk AI isolated CPU/GPU model engine
 After=network.target
 
 [Service]

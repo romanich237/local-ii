@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 [[ $EUID == 0 ]] || { echo "Запустите: sudo bash install.sh"; exit 1; }
+[[ "${GPU_MODE:-auto}" == auto || "${GPU_MODE:-auto}" == cpu ]] || { echo 'GPU_MODE: auto или cpu'; exit 1; }
 source_dir="$(cd "$(dirname "$0")" && pwd)"
 app=/opt/cyxapuk-ai
 if [[ "$source_dir" != "$app" ]]; then
@@ -165,6 +166,9 @@ ADMIN_IDS=$admins
 ENGINE_SECRET=$secret
 DB_PATH=/var/lib/cyxapuk-ai/data/state.sqlite
 LLAMA_BIN=/opt/cyxapuk-ai/runtime/llama/llama-server
+GPU_MODE=${GPU_MODE:-auto}
+GPU_LAYERS=999
+LLAMA_GPU_BIN=/opt/cyxapuk-ai/runtime/llama-gpu/llama-server
 CONTEXT_SIZE=2048
 MAX_OUTPUT_TOKENS=256
 MAX_QUEUE=8
@@ -173,6 +177,7 @@ API_KEY_CONCURRENCY=2
 DEFAULT_DAILY_LIMIT=100
 MIN_AVAILABLE_MB=400
 IDLE_SECONDS=300
+MODEL_START_TIMEOUT_MS=90000
 GENERATION_TIMEOUT_MS=240000
 WHISPER_BIN=
 PIPER_BIN=
@@ -189,6 +194,9 @@ node scripts/verify-model.js
 chmod 0755 install.sh update.sh scripts/*.sh
 install -m 0644 deploy/*.service deploy/*.timer /etc/systemd/system/
 systemctl daemon-reload
+if ! bash scripts/enable-gpu.sh --prepare; then
+  echo 'Проверка GPU завершилась ошибкой. Установка продолжится в CPU-режиме.'
+fi
 systemctl enable --now cyxapuk-ai-engine cyxapuk-ai
 curl --retry 8 --retry-connrefused --retry-delay 1 -fsS "http://127.0.0.1:$api_port/health"
 echo

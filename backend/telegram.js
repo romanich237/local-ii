@@ -1,3 +1,4 @@
+import { gpuStatus } from './gpu.js';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { version } from './config.js';
 import { availableParallelism, freemem } from 'node:os';
@@ -362,6 +363,7 @@ export async function startBot({cfg,store,queue,signal}) {
     const d=await resources();
     const state={idle:'Выгружена',loading:'Загружается',ready:'В памяти',stopping:'Выгружается'}[d.status]||'Недоступен';
     const rows=[['Версия',version],['Выбрана',(selected()?.name||'Не выбрана')],['В движке',modelById(d.model)?.name||'—'],['Движок',state],
+      ['Вычисления',d.status==='unavailable'?'Недоступно':gpuStatus(d.gpu,d.active_backend,d.gpu_fallback,d.gpu_mode)],
       ['Генерация',paused?'Приостановлена':'Включена'],['Очередь',queue.size+'/'+cfg.maxQueue],
       ['Доступно RAM',d.available_mb+' МБ'],['API',cfg.publicUrl]];
     const markup={inline_keyboard:[
@@ -489,6 +491,7 @@ export async function startBot({cfg,store,queue,signal}) {
     const queuedAt=performance.now();
     let startedAt;
     let task;
+    let releaseDelivery;
     let partial='';
     let rendered='';
     let editing;
@@ -507,6 +510,7 @@ export async function startBot({cfg,store,queue,signal}) {
       // Общая очередь с API и один активный запрос на диалог.
       queue.assertSpace();
       dialog.pending=pending;
+      releaseDelivery=queue.holdDelivery();
       task=queue.add(async ()=>{
         if (store.paused()) throw new HttpError(503,'Генерация приостановлена.','paused');
         startedAt=performance.now();
@@ -514,6 +518,7 @@ export async function startBot({cfg,store,queue,signal}) {
         return {...data,duration:performance.now()-startedAt,waiting:startedAt-queuedAt};
       },requestSignal);
     } catch(error) {
+      releaseDelivery?.();
       dialog.pending=null;
       return send(chat,error instanceof HttpError?error.message:'Не удалось принять запрос.',dialogActions(dialog),'error');
     }
@@ -551,6 +556,7 @@ export async function startBot({cfg,store,queue,signal}) {
       rememberTurn(dialog,question,data.result);
       return panel(chat,{...answerPanel(model,data.result,data.duration,data.waiting,markup,data.pruned),editId:progress?.message_id});
     }).catch(()=>{}).finally(()=>{
+      releaseDelivery?.();
       if (dialog.pending===pending) dialog.pending=null;
     });
   }

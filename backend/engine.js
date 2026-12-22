@@ -15,6 +15,8 @@ import { readModelStream, writeChunk } from './stream.js';
 import { auxiliaryRoutes, audioLimit } from './auxiliary.js';
 import { runAuxiliary } from './auxiliary-engine.js';
 import { mediaById } from './media-models.js';
+import { probeGpu, gpuArgs } from './gpu.js';
+import { modelStartError } from './model-start-error.js';
 
 const cfg = config();
 const upstream = 'http://127.0.0.1:' + cfg.llamaPort;
@@ -24,6 +26,11 @@ let busy = false;
 let idleTimer;
 let stopping;
 let state = 'idle';
+let activeBackend = null;
+let startupDiagnostic = '';
+let gpu = null;
+let gpuRetryAt = 0;
+const gpuProbe = cfg.gpuMode === 'auto' ? probeGpu(cfg.gpuBin).then(device=>{ gpu=device; }) : Promise.resolve();
 function availableMB() {
   const match = /^MemAvailable:\s+(\d+)\s+kB/m.exec(readFileSync('/proc/meminfo','utf8'));
   return match ? Math.floor(Number(match[1]) / 1024) : 0;
@@ -73,35 +80,74 @@ async function stopModel() {
   });
   try { await stopping; } finally { stopping = undefined; }
 }
+function launchModel(model, device) {
+  state = 'loading';
+  startupDiagnostic = '';
+  const process = spawn(device ? cfg.gpuBin : cfg.llamaBin, [
+    '--model', modelPath(cfg, model), '--host','127.0.0.1','--port',String(cfg.llamaPort),
+    '--alias',model.id,'--ctx-size',String(cfg.context),'--threads','1','--threads-batch','1',
+    '--parallel','1','--batch-size','128','--ubatch-size','64', ...gpuArgs(device,cfg.gpuLayers),
+    '--poll','0','--no-webui','--no-context-shift','--log-verbosity','2', ...modelChatArgs(model)
+  ], { stdio:['ignore','ignore','pipe'], cwd:rootDir() });
+  child = process;
+  loadedModel = model.id;
+  activeBackend = device ? 'gpu' : 'cpu';
+  function clearProcess() {
+    if (child === process) { child = null; loadedModel = null; activeBackend = null; state = 'idle'; }
+  }
+  // Only keep transient startup diagnostics; never save raw logs, prompts or answers.
+  process.stderr.on('data',chunk=>{
+    if (child===process && state==='loading') startupDiagnostic=(startupDiagnostic+chunk.toString()).slice(-16384);
+  });
+  process.on('error',error=>{ if (child===process) startupDiagnostic+=' '+error.code; clearProcess(); });
+  process.on('close',(code,signal)=>{ if (child===process && state==='loading') startupDiagnostic+=' '+(signal||code||''); clearProcess(); });
+}
+async function waitReady(signal) {
+  const process = child;
+  const deadline = Date.now() + cfg.startTimeout;
+  while (process && child === process && Date.now() < deadline) {
+    signal.throwIfAborted();
+    try {
+      const response = await fetch(upstream + '/health', {
+        signal: AbortSignal.any([signal,AbortSignal.timeout(1000)])
+      });
+      if (response.ok && child === process) { state = 'ready'; startupDiagnostic=''; return true; }
+    } catch { signal.throwIfAborted(); }
+    await sleep(500,undefined,{signal});
+  }
+  return false;
+}
 async function startModel(model, signal) {
   clearTimeout(idleTimer);
   if (stopping) await stopping;
   if (child && loadedModel !== model.id) await stopModel();
-  if (!child) {
-    if (availableMB() < cfg.minAvailable) throw new HttpError(503, 'Недостаточно свободной памяти. Повторите запрос позже', 'memory_pressure');
-    state = 'loading';
-    const process = spawn(cfg.llamaBin, [
-      '--model', modelPath(cfg, model), '--host','127.0.0.1','--port',String(cfg.llamaPort),
-      '--alias',model.id,'--ctx-size',String(cfg.context),'--threads','1','--threads-batch','1',
-      '--parallel','1','--batch-size','128','--ubatch-size','64','--n-gpu-layers','0',
-      '--poll','0','--no-webui','--no-context-shift','--log-disable', ...modelChatArgs(model)
-    ], { stdio:'ignore', cwd:rootDir() });
-    child = process;
-    loadedModel = model.id;
-    process.on('error', () => { if (child === process) { child = null; loadedModel = null; state = 'idle'; } });
-    process.on('close', () => { if (child === process) { child = null; loadedModel = null; state = 'idle'; } });
+  if (child) {
+    const usedGpu = activeBackend === 'gpu';
+    if (await waitReady(signal)) return;
+    await stopModel();
+    if (usedGpu) gpuRetryAt = Date.now()+300000;
   }
-  const deadline = Date.now() + 60000;
-  while (child && Date.now() < deadline) {
-    if (signal.aborted) throw new HttpError(499, 'Запрос отменён', 'cancelled');
-    try {
-      const response = await fetch(upstream + '/health', { signal: AbortSignal.timeout(1000) });
-      if (response.ok) { state = 'ready'; return; }
-    } catch {}
-    await sleep(500);
+  await gpuProbe;
+  signal.throwIfAborted();
+  if (availableMB() < cfg.minAvailable) throw new HttpError(503, 'Недостаточно свободной памяти. Повторите запрос позже', 'memory_pressure');
+  // GPU-first only when the backend enumerated a real device. A failed initialization
+  // is retried once on the separate CPU binary, not inside a partially streamed answer.
+  if (gpu && Date.now() >= gpuRetryAt) {
+    launchModel(model,gpu);
+    if (await waitReady(signal)) return;
+    await stopModel();
+    signal.throwIfAborted();
+    gpuRetryAt = Date.now()+300000;
+    console.warn('GPU-движок не запустил модель; переход на CPU');
   }
+  if (availableMB() < cfg.minAvailable) throw new HttpError(503, 'Недостаточно свободной памяти. Повторите запрос позже', 'memory_pressure');
+  launchModel(model,null);
+  if (await waitReady(signal)) return;
+  const error=modelStartError(startupDiagnostic,!!child);
   await stopModel();
-  throw new HttpError(503, 'Не удалось запустить модель', 'model_unavailable');
+  startupDiagnostic='';
+  console.warn('Запуск модели завершился: '+error.code);
+  throw error;
 }
 function rootDir() { return new URL('..', import.meta.url); }
 function armIdle() {
@@ -127,7 +173,7 @@ const server = http.createServer({maxHeaderSize:8192,requestTimeout:15000,header
   res.on('close', () => { if (!res.writableEnded) controller.abort(); });
   try {
     if (!authorized(req)) throw new HttpError(401, 'Нет доступа');
-    if (req.method === 'GET' && req.url === '/health') return json(res,200,{status:state,busy,available_mb:availableMB(),model:loadedModel,cores:availableParallelism(),memory_limit_mb:memoryLimitMB()});
+    if (req.method === 'GET' && req.url === '/health') return json(res,200,{status:state,busy,available_mb:availableMB(),model:loadedModel,cores:availableParallelism(),memory_limit_mb:memoryLimitMB(),gpu,active_backend:activeBackend,gpu_fallback:gpuRetryAt>Date.now(),gpu_mode:cfg.gpuMode});
     if (req.method==='POST' && req.url==='/unload') {
       if (busy) throw new HttpError(409,'Модель занята','model_busy');
       busy=acquired=true;

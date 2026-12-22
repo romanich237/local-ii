@@ -14,6 +14,8 @@ fi
 # Статус пишет только root. Бот может создать лишь маркер в отдельном каталоге.
 result=failed
 candidate=""
+drain_marker=/run/cyxapuk-ai-update-drain
+drain_owned=no
 write_status() {
   [[ -d "$bridge/requests" ]] || return 0
   local tmp
@@ -27,11 +29,14 @@ write_status() {
 }
 finish() {
   local rc=$?
+  [[ "$drain_owned" != yes ]] || rm -f -- "$drain_marker"
   [[ -z "$candidate" ]] || rm -rf "$candidate"
   write_status "$result" || true
   exit "$rc"
 }
 trap finish EXIT
+trap 'exit 143' TERM HUP
+trap 'exit 130' INT
 if [[ -d "$bridge/requests" ]]; then
   rm -f -- "$bridge/requests/pending"
   write_status running
@@ -51,6 +56,27 @@ git archive "$new" | tar -x -C "$candidate"
 (cd "$candidate"; npm run check)
 port="$(sed -n 's/^API_PORT=//p' .env)"
 [[ "$port" =~ ^[0-9]+$ ]] || exit 1
+# Новые запросы отклоняются, принятые продолжаются до отправки ответа.
+# При слишком долгой очереди отменяем только обновление, не генерацию.
+if systemctl is-active --quiet cyxapuk-ai; then
+  echo 'Ожидаем завершения генерации и отправки ответов.'
+  drain_until=$(( $(date +%s) + 600 ))
+  marker_tmp="$(mktemp /run/.cyxapuk-ai-drain.XXXXXX)"
+  printf '%s\n' "$(( $(date +%s) + 1200 ))" > "$marker_tmp"
+  chmod 0644 "$marker_tmp"
+  mv -fT "$marker_tmp" "$drain_marker"
+  drain_owned=yes
+  ready=no
+  while (( $(date +%s) < drain_until )); do
+    if curl --max-time 3 -fsS "http://127.0.0.1:$port/health" |
+       node -e 'let s="";process.stdin.on("data",c=>s+=c);process.stdin.on("end",()=>{try{process.exitCode=JSON.parse(s).update_ready===true?0:1}catch{process.exitCode=1}})'; then ready=yes; break; fi
+    sleep 2
+  done
+  if [[ "$ready" != yes ]]; then
+    echo 'Запросы ещё выполняются или текущая версия не поддерживает ожидание. Обновление отложено.'
+    exit 1
+  fi
+fi
 rollback() {
   echo "Обновление не прошло, возвращаем $old"
   set +e

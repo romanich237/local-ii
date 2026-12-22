@@ -1,0 +1,48 @@
+import assert from 'node:assert/strict';
+import { mkdtemp, writeFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { parseGpuDevices, probeGpu, gpuArgs, gpuStatus } from '../backend/gpu.js';
+import { config } from '../backend/config.js';
+import { Queue } from '../backend/queue.js';
+import { modelStartError } from '../backend/model-start-error.js';
+
+const sample='Available devices:\n  Vulkan0: llvmpipe (LLVM 15) (1024 MiB, 1000 MiB free)\n  Vulkan1: Intel Graphics (4096 MiB, 1024 MiB free)\n  Vulkan2: AMD Radeon (8192 MiB, 4096 MiB free)\n';
+const devices=parseGpuDevices(sample);
+assert.deepEqual(devices.map(x=>x.id),['Vulkan2','Vulkan1']);
+assert.deepEqual(gpuArgs(devices[0],42),['--device','Vulkan2','--n-gpu-layers','42']);
+assert.deepEqual(gpuArgs(null,999),['--device','none','--n-gpu-layers','0']);
+assert.equal(gpuStatus(devices[0],'cpu',true,'auto'),'CPU • резервный режим');
+assert.equal(parseGpuDevices('Available devices:\n  Vulkan0: SwiftShader (8192 MiB, 8192 MiB free)').length,0);
+const cfg=config({ENGINE_SECRET:'0'.repeat(64)});
+assert.equal(cfg.gpuMode,'auto');
+assert.equal(cfg.gpuLayers,999);
+assert.throws(()=>config({ENGINE_SECRET:'0'.repeat(64),GPU_MODE:'other'}));
+assert.equal(modelStartError('failed to allocate buffer').code,'model_memory');
+assert.equal(modelStartError('invalid GGUF file').code,'model_load_failed');
+assert.equal(modelStartError('ENOENT').code,'engine_unavailable');
+assert.equal(modelStartError('',true).code,'model_start_timeout');
+const dir=await mkdtemp(path.join(tmpdir(),'cyxapuk-gpu-check-'));
+try {
+  const bin=path.join(dir,'llama-server');
+  await writeFile(bin,"#!/bin/sh\ncat <<'EOF'\n"+sample+"EOF\n",{mode:0o700});
+  assert.equal((await probeGpu(bin)).id,'Vulkan2');
+  assert.equal(await probeGpu(path.join(dir,'missing')),null);
+  let upgrading=false;
+  const queue=new Queue(3,()=>upgrading);
+  let finish;
+  const release=queue.holdDelivery();
+  const task=queue.add(()=>new Promise(resolve=>{finish=resolve;}));
+  upgrading=true;
+  assert.equal(queue.updateReady,false);
+  assert.throws(()=>queue.add(()=>{}),{code:'updating'});
+  finish('ok');
+  assert.equal(await task,'ok');
+  assert.equal(queue.size,0);
+  assert.equal(queue.updateReady,false,'Отправка ответа ещё не завершена');
+  release();
+  assert.equal(queue.updateReady,true);
+  upgrading=false;
+  assert.equal(await queue.add(()=>42),42);
+} finally { await rm(dir,{recursive:true,force:true}); }
+console.log('GPU, диагностика запуска и ожидание обновления: OK');

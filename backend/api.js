@@ -53,12 +53,13 @@ export function createApi({cfg,store,queue,infer=generate,inferStream=generateSt
     let writer;
     let reservedSlot;
     let mediaReserved=false;
+    let releaseDelivery;
     try {
       // Не нормализуем путь и не принимаем ключи/параметры из URL.
       const route=req.url;
       if (req.method==='GET' && route==='/health') {
         if (req.headers['transfer-encoding'] || Number(req.headers['content-length'])>0) throw new HttpError(400,'GET не принимает тело запроса');
-        return json(res,200,{status:'ok'});
+        return json(res,200,{status:'ok',...(queue.isUpdating()?{update_ready:queue.updateReady}:{})});
       }
       const key=store.authenticate(bearer(req));
       throttle(key.id);
@@ -134,6 +135,7 @@ export function createApi({cfg,store,queue,infer=generate,inferStream=generateSt
       if (job) jobs.set(id,job);
       const signal=asyncJob?undefined:controller.signal;
       const output=writer;
+      releaseDelivery=queue.holdDelivery();
       const promise=queue.add(async ()=>{
         if (job) job.status='running';
         if (store.paused()) throw new HttpError(503,'Генерация отключена','paused');
@@ -180,6 +182,7 @@ export function createApi({cfg,store,queue,infer=generate,inferStream=generateSt
       if (writer?.started) await writer.fail(error).catch(()=>res.destroy());
       else failure(res,error,req);
     } finally {
+      releaseDelivery?.();
       if (reservedSlot!==undefined) release(reservedSlot);
       if (mediaReserved) mediaReservations--;
     }

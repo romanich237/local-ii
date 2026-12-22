@@ -34,6 +34,8 @@ export function config(env = process.env) {
     }
     return [id,tag];
   }));
+  const gpuMode = env.GPU_MODE || 'auto';
+  if (!['auto','cpu'].includes(gpuMode)) throw new Error('GPU_MODE: auto или cpu');
   const webhookUrl=env.JOB_WEBHOOK_URL||'';
   const webhookSecret=env.JOB_WEBHOOK_SECRET||'';
   if (webhookUrl) {
@@ -46,6 +48,9 @@ export function config(env = process.env) {
     botToken: env.BOT_TOKEN || '',
     dbPath: env.DB_PATH || path.join(root, 'data/state.sqlite'),
     llamaBin: env.LLAMA_BIN || path.join(root, 'runtime/llama/llama-server'),
+    gpuMode,
+    gpuBin: executable('LLAMA_GPU_BIN') || path.join(root, 'runtime/llama-gpu/llama-server'),
+    gpuLayers: integer('GPU_LAYERS', 999, 1, 999),
     modelPath: path.join(path.dirname(env.DB_PATH || path.join(root, 'data/state.sqlite')), 'models', manifest.file),
     apiRateLimit: integer('API_RATE_LIMIT', 60, 10, 600),
     apiKeyConcurrency: integer('API_KEY_CONCURRENCY', 2, 1, 8),
@@ -55,6 +60,7 @@ export function config(env = process.env) {
     dailyLimit: integer('DEFAULT_DAILY_LIMIT', 100, 1, 100000),
     minAvailable: integer('MIN_AVAILABLE_MB', 400, 0, 8192),
     idleSeconds: integer('IDLE_SECONDS', 300, 15, 3600),
+    startTimeout: integer('MODEL_START_TIMEOUT_MS', 90000, 10000, 180000),
     timeout: integer('GENERATION_TIMEOUT_MS', 240000, 10000, 600000),
     whisperBin: executable('WHISPER_BIN'),
     piperBin: executable('PIPER_BIN'),
